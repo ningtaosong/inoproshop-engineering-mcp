@@ -76,6 +76,7 @@ const runId=randomUUID();
 const journal=new ExitJournal(path.join(config.dataDir,'service-lifecycle',runId),
   ownProcessIdentity().then(identity=>({runId,pid:process.pid,processIdentity:identity??null,entry:process.argv[1],version:VERSION})));
 const lifecycle=new ServiceLifecycle({stopAdmission:()=>service.stopAdmission(),drain:()=>service.drain(),
+  withoutLease:()=>service.shutdownWithoutLease(),
   observe:async()=>{await service.adapter.waitForObservations?.();},status:()=>service.status(),release:()=>releaseObservedLease(service.adapter,()=>service.store.release()),
   close:()=>server.close(),record:(event,data)=>journal.record(event,data),
   failed:error=>{process.exitCode=1;diagnosticStderr({kind:'service-shutdown-error',runId,error:errorDetails(error)});}});

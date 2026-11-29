@@ -83,6 +83,14 @@ export class EngineeringService {
       const error=new DomainError('conflict','PENDING_UNKNOWN','未派发：未决证据或目标身份无法确认：'+e.message);Object.assign(error,{cause:e});throw error;}
   }
   stopAdmission(){this.admissionClosed=true;}
+  // Only a drained connection with no lease attempt or native ownership can
+  // omit the release assessment. This grants no engineering/release authority
+  // and deliberately does not consult or reinterpret historical operations.
+  shutdownWithoutLease():boolean {
+    return this.admissionClosed && this.calls.size===0 && this.ownedOperations.size===0 &&
+      this.runningOperations.size===0 && !this.persistencePoison && !this.store.hasLeaseAttempt() &&
+      this.adapter.residentOwned?.()===false;
+  }
   async drain() {
     // call() may return running while admission/queue and native observation continue.
     for(;;){const admission=this.admission,queue=this.queue;

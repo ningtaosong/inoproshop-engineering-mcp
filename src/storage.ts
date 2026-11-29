@@ -64,6 +64,10 @@ export interface Registry {
 export const pathKey = (p:string) => path.resolve(p).toLowerCase();
 export class Store {
   private leases: LeaseFiles;
+  // Monotonic process-local history, not a count of currently held files. An
+  // acquire can publish a lock and then fail before ownership is confirmed.
+  private acquisitionAttempted=false;
+  hasLeaseAttempt(){return this.acquisitionAttempted;}
   constructor(readonly root: string, options: LeaseOptions = {}) {
     this.leases=new LeaseFiles(root,options,async(owner,source)=>{
       if(pathKey(owner.dataDir)===pathKey(this.root))return;
@@ -176,8 +180,9 @@ export class Store {
     await this.put('registry.json',r);return s;
   }
   sourceLock(source:string) {return path.join(os.tmpdir(),'inoproshop-mcp-locks',digest(pathKey(source))+'.lock');}
-  async lease(file:string,source?:string) {await this.leases.acquire(file,source); }
+  async lease(file:string,source?:string) {this.acquisitionAttempted=true;await this.leases.acquire(file,source); }
   async acquire(source?: string) {
+    this.acquisitionAttempted=true;
     // Maintenance takes a separate gate and then verifies no live service lease.
     // Check both sides of lease acquisition so neither side can win an unchecked race.
     const {maintenanceGuard}=await import('./isolation.js');

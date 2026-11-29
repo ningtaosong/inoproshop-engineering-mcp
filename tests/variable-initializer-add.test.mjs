@@ -1,3 +1,5 @@
+import {readFileSync as readPackageBytes} from 'node:fs';
+const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json',import.meta.url),'utf8')).version;
 import {beforeStructFieldInput} from './contract-projection.mjs';
 
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile,writeFile} from 'node:fs/promises';import {randomUUID,createHash} from 'node:crypto';
@@ -134,5 +136,5 @@ test('candidate package and initialize version match', async () => {
  const { VERSION } = await import('../dist/contracts.js');
  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
  assert.equal(VERSION, pkg.version);
- assert.equal(VERSION, '0.41.1');
+ assert.equal(VERSION,currentPackageVersion);
 });

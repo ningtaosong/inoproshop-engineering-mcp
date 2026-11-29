@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.42.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode及未决状态；纯源码问答不用工程工具。fixture-test-only不是真实IDE；查询遵守范围/分页/覆盖，描述版本非现场固件。
+InoProShop MCP 0.42.1候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode及未决状态；纯源码问答不用工程工具。fixture-test-only不是真实IDE；查询遵守范围/分页/覆盖，描述版本非现场固件。
 
 ## 连续操作优先规则
 
