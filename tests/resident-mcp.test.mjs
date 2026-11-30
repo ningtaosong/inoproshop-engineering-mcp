@@ -582,7 +582,7 @@ for(const fault of ['late-final-check','missing-witness','witness-read-failed','
   const change=async()=>{
    resume.release();const opened=await opening;assert.equal(opened.status,'succeeded');
    recordFile=service.store.file('operations/'+opened.operationId+'.json');
-   if(fault==='missing-witness')service.statusOpenCompletion=undefined;
+   if(fault==='missing-witness')service.statusProgress.completion=undefined;
    if(fault==='registry-field'){const r=await service.store.registry();r.unrelated='changed';await service.store.put('registry.json',r);}
    if(fault==='operation-field'){const op=await service.store.operation(opened.operationId);op.unrelated='changed';await service.store.saveOp(op);}
    if(fault==='foreign-running'){const op=await service.store.operation(opened.operationId);await service.store.saveOp({...op,operationId:randomUUID(),requestId:randomUUID(),status:'running',ownerPid:2147000001});}
@@ -598,15 +598,15 @@ for(const fault of ['late-final-check','missing-witness','witness-read-failed','
   }
   if(fault==='isolation-drift'){
    // Simulated read bundle drift, without modifying real global isolation files.
-   const explains=service.completedOpenExplains.bind(service);
-   service.completedOpenExplains=(b,a,r)=>explains(b,{...a,isolation:{...a.isolation,untrustedField:'changed'}},r);
+   const explains=service.observedOwnProgress.bind(service);
+   service.observedOwnProgress=(b,a,r)=>explains(b,{...a,isolation:{...a.isolation,untrustedField:'changed'}},r);
   }
   status=await statusWire(service);
  }});
  if(fault==='late-final-check'){assert.equal(status.status,'succeeded',JSON.stringify(status));assert.equal(attempts,2);}
  else {assert(['conflict','unknown'].includes(status.status),JSON.stringify(status));if(status.status==='conflict')assert.equal(status.data,undefined);assert(attempts<=2);}
  if(fault==='second-change'){assert.equal(attempts,2);assert.equal(status.error.code,'STATUS_EVIDENCE_CHANGED');}
- if(fault==='witness-read-failed'){assert(firstCapture);assert.equal(f.service.persistencePoison,undefined);assert.equal(f.service.statusOpenCompletion,undefined);}
+ if(fault==='witness-read-failed'){assert(firstCapture);assert.equal(f.service.persistencePoison,undefined);assert.equal(f.service.statusProgress.completion,undefined);}
  assert.deepEqual(await fs.readFile(recordFile),record,'status must not republish completion/finishedAt');
  assert.equal(f.n.requests.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.equal(f.n.builds,0);
 });
@@ -669,6 +669,88 @@ async function structFixture(t){
  f.add=(r,id,type='BOOL')=>f.call('variable_edit',{...f.target,requestId:id,objectId:OBJ,action:'add-struct-field',name:'Ready',type,expectedHash:r.data.contentHash,expectedResidentVersion:r.data.residentVersion,expectedSnapshot:r.data.snapshot,expectedDiskHash:r.data.diskHash});
  return f;
 }
+
+// Pause only the fixture's publications. statusWire still invokes the production
+// observation and SDK output validation against the actual before/after files.
+function recordStatusDifference(service,t){
+ const observe=service.observedStatus.bind(service);
+ service.observedStatus=async(state,...args)=>{
+  try{return await observe(state,...args);}catch(error){
+   if(error.current){
+    const after=error.current,changed=(a,b)=>Object.keys({...a,...b}).filter(k=>JSON.stringify(a?.[k])!==JSON.stringify(b?.[k]));
+    const ops=after.operations.flatMap(row=>{
+     const previous=state.operations.find(o=>o.operationId===row.operationId),fields=changed(previous,row);
+     return fields.length?[{tool:row.tool,fields,from:previous?.status,to:row.status}]:[];
+    });
+    t.diagnostic(JSON.stringify({operations:ops,registry:changed(state.registry,after.registry),
+     sessions:after.registry.projects.map(s=>changed(state.registry.projects.find(o=>o.projectId===s.projectId),s)),
+     isolation:changed(state.isolation,after.isolation)}));
+   }
+   throw error;
+  }
+ };
+}
+for(const foreign of [false,true])test('CLI overlap: open publishes process identity during status, unrelated change='+foreign,async t=>{
+ let status,running;
+ const f=await fixture(t,{onOpening:async({service})=>{
+  const before=barrier(),start=barrier(),published=barrier(),finish=barrier(),execute=service.adapter.executeResident.bind(service.adapter);
+  service.adapter.executeResident=async(q,dir,onStart)=>{
+   before.release();await start.promise;
+   return execute(q,dir,async(...args)=>{await onStart(...args);published.release();await finish.promise;});
+  };
+  await before.promise;recordStatusDifference(service,t);
+  const list=service.store.operations.bind(service.store);let capture=true;
+  service.store.operations=async()=>{
+   const rows=await list();
+   if(capture){capture=false;running=rows.find(o=>o.tool==='project_open');start.release();await published.promise;
+    if(foreign){const registry=await service.store.registry();registry.foreign='outside';await service.store.put('registry.json',registry);}
+   }
+   return rows;
+  };
+  try{status=await statusWire(service);}finally{finish.release();}
+ }});
+ assert.equal(status.status,foreign?'conflict':'running');
+ assert.equal(status.data,undefined);
+ t.diagnostic('status wire '+JSON.stringify(status));
+ if(!foreign){assert.equal(status.operationId,running.operationId);assert.equal(status.requestId,running.requestId);
+  assert.equal((await f.service.call('operation_status',{operationId:status.operationId})).status,'succeeded');}
+ assert.equal(f.n.launches,1);assert.equal(f.n.requests.length,1);
+});
+for(const tool of ['object_list','object_read','variable_edit'])for(const foreign of [false,true])
+ test('CLI overlap: status crosses resident '+tool+' completion, unrelated change='+foreign,async t=>{
+ const f=await structFixture(t),initial=await f.read(),service=f.service;
+ const reached=barrier(),finish=barrier(),original=service.finish.bind(service);
+ service.finish=async(...args)=>{reached.release();await finish.promise;return original(...args);};
+ const operation=tool==='variable_edit'?f.add(initial,'cli-status-edit'):tool==='object_read'?f.read():f.call(tool,{...f.target,offset:0,limit:20});
+ await reached.promise;recordStatusDifference(service,t);
+ const list=service.store.operations.bind(service.store);let capture=true;
+ service.store.operations=async()=>{
+  const rows=await list();
+  if(capture){capture=false;finish.release();const result=await operation;assert.equal(result.status,'succeeded');
+   if(foreign){const registry=await service.store.registry();registry.foreign='outside';await service.store.put('registry.json',registry);}
+  }
+  return rows;
+ };
+ const status=await statusWire(service);
+ assert.equal(status.status,foreign?'conflict':'succeeded',JSON.stringify(status.error));
+ if(!foreign){assert.equal(status.data.pending.length,0);assert.equal(status.data.session.lastStateOperationId,(await operation).operationId);}
+ assert.equal(f.n.writes,Number(tool==='variable_edit'));assert.equal(f.n.saves,f.n.writes);
+});
+test('CLI overlap: a tampered completed read is never a completion witness',async t=>{
+ const f=await fixture(t),service=f.service,reached=barrier(),resume=barrier(),finish=service.finish.bind(service);
+ service.finish=async(...args)=>{reached.release();await resume.promise;return finish(...args);};
+ const reading=f.read();await reached.promise;
+ const list=service.store.operations.bind(service.store);let capture=true;
+ service.store.operations=async()=>{
+  const rows=await list();
+  if(capture){capture=false;resume.release();const result=await reading;
+   const row=await service.store.operation(result.operationId);row.response.summary+=' changed outside the service';await service.store.saveOp(row);}
+  return rows;
+ };
+ const status=await statusWire(service);
+ assert.equal(status.status,'conflict');assert.equal(status.error.code,'STATUS_EVIDENCE_CHANGED');
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
 for(const type of ['BOOL','DINT','TIME'])test('resident struct public service keeps handle and auto-saves exact insertion '+type,async t=>{
  const f=await structFixture(t),r=await f.read(),before=structuredClone(f.n.state);
  const result=await f.add(r,'field',type);assert.equal(result.status,'succeeded',JSON.stringify(result));

@@ -4,7 +4,7 @@ InoProShop MCP 0.43.0候选版，38项工具。先environment_inspect、session_
 
 ## 连续操作优先规则
 
-默认project_open(sessionMode="resident")打开指定文件，自有IDE保持打开。object_list/read定位Application根无子对象的普通ST POU或限定STRUCT；code_apply_change只改POU实现，保留声明。expectedHash=当前contentHash、expectedResidentVersion=当前residentVersion；同版续页，excluded为未覆盖。内部ID由你处理。running只查本轮原操作，succeeded后再发下一工程请求。 variable_edit(action="add-struct-field")仅向完整非空根普通STRUCT新增单个无初值BOOL/DINT/TIME字段；已有字段也限这三类，name/type必填，initializer禁传。另绑定当前expectedSnapshot/expectedDiskHash；重复名、特殊声明、嵌套、数组或解析缺口拒绝。按可信边界插入，读回后自动保存并保持打开。
+默认project_open(sessionMode="resident")打开指定文件，自有IDE保持打开。object_list/read定位Application根无子对象的普通ST POU或限定STRUCT；code_apply_change只改POU实现，保留声明。expectedHash=当前contentHash、expectedResidentVersion=当前residentVersion；同版续页，excluded为未覆盖。内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit(action="add-struct-field")仅向完整非空根普通STRUCT新增单个无初值BOOL/DINT/TIME字段；已有字段也限这三类，name/type必填，initializer禁传。另绑定当前expectedSnapshot/expectedDiskHash；重复名、特殊声明、嵌套、数组或解析缺口拒绝。按可信边界插入，读回后自动保存并保持打开。
 
 每次实际修改经严格读回后自动保存原路径，保存核实通过才成功，保持工程打开。保存提交当前工程全部未保存内容，不限目标对象。只读/相同内容不保存；不另要逐次保存确认。旧版本/编译失效，下次读取使用新版本；保存不明、外部磁盘变化或unknown立即停止，不重存、回滚或恢复旧请求。未提供手动接纳版本工具。
 
@@ -60,7 +60,7 @@ batch聚合成员：先variable_inspect定位，再object_read读取精确GVL及
   已登记的旧副本路径可直接同路径复用其身份，保留原来源记录；用户指定原来源路径时则直接操作来源文件，不覆盖或删除旧副本。旧 project_open_copy 只在用户明确要求独立副本时使用，仍保留创建/复用副本的原语义。
   同一数据目录仅一个活动项；project_activate 激活已确认的实际文件并保持其模式，不能用旧 projectId 暗中替换用户这次指定的路径。打开成功后使用实际 session 身份，不跨工程沿用哈希、快照或编译结果。
   新工程须已保存且不被外部 IDE 占用。存在外部占用标记、未保存内容或版本/路径冲突时停止，不强行关闭 IDE、删标记、重新登记来接受外部变化或自动接管。后台检查点是故障证据，不是另一份交付工程，不自动回滚原文件。
-  启动与project_list不打开IDE。按本次工具顶层status及当前目标可用性判断；succeeded中的历史pending unknown不单独构成拒绝，不查询、reconcile或恢复历史。writeFrozen仅指当前工程，globalFrozen才全局停止。已退出且归属明确的历史unknown只阻止同工程及别名。目标available且explicitOpenRequired时，可按授权project_open一次，仍须完整准入。running查本轮原操作；本任务新unknown、conflict、冻结、占用或缺证即停止，不换工程或数据目录续跑。
+  启动与project_list不打开IDE。按本次工具顶层status及当前目标可用性判断；succeeded中的历史pending unknown不单独构成拒绝，不查询、reconcile或恢复历史。writeFrozen仅指当前工程，globalFrozen才全局停止。已退出且归属明确的历史unknown只阻止同工程及别名。目标available且explicitOpenRequired时，可按授权project_open一次，仍须完整准入。本任务新unknown、conflict、冻结、占用或缺证即停止，不换工程或数据目录续跑。
   目标打开失败保留原活动项；重复请求返回原结果，须另查当前会话确认活动项，不能用历史成功推断现在仍活动。
 - 解释程序时，先读取被解释程序及实际调用的功能块声明/实现，按“程序 → 实例类型 → 调用参数来源 → 输出去向”说明，引用名称和必要源码。
   按开头“解释语义”核对各个时点和证据范围，不凭源码之外的信息断言运行效果。
@@ -72,7 +72,7 @@ batch聚合成员：先variable_inspect定位，再object_read读取精确GVL及
 - “修复某对象的编译错误，保留原逻辑”已授权下面的受限修复流程；从实际对象列表解析白名单，先真实编译失败，再至多三轮修复。
   不要求用户解释诊断、指定行号、给补丁或再次批准每一轮。定位依赖实际代码与诊断，不读取验收脚本、干净样例或历史补丁作为答案。
 - requestId 由你在内部为每个业务动作生成唯一值；同动作丢失响应时查询/复用原值，不因新一轮对话或重试换编号重放。
-  operation_status仅传operationId或requestId其中一个查询标识，不同时传两项；running继续查询原操作，不为等待调用无必要的辅助终端。
+  operation_status 只传原 operationId 或 requestId 之一。
   unknown、冲突、依赖缺失等仍按下面的停止规则，不能为了减少追问绕过冻结。
 - 日常答复遵守下面的默认答复要求。需要澄清时只问影响业务结果的最少信息，不让用户凭内部编号才能继续使用。
 
@@ -125,7 +125,7 @@ variable_inspect对精确Application的现有支持源码做声明解析，不�
 在指定 AM610 工程新建周期任务并调用一个已有根级 ST PROGRAM，用 task_create。用户只需说工程、任务名、毫秒周期和程序名。task_inspect 取当前 configurationVersion 和 diskHash；project_structure 取原生 task 的 parentId 作为任务配置 GUID；object_read 取 PROGRAM 定义的 objectId 和 contentHash，勿取同名 program-call 节点。成功后真实编译、按保存版核对结果，再 task_inspect 读回新任务与原调用顺序。unknown 停止后续写入，保留原异常和动作进度。不连接 PLC，无需 project_compare。
 在已有 AM610 普通周期任务末尾追加一个已有根级 ST PROGRAM，用 task_call_append。用户只需给出工程、任务名、程序名。task_inspect 取 taskId、configurationVersion、diskHash；project_structure 取该 task 的 parentId，object_read 取 PROGRAM 定义的 objectId/contentHash。追加保留原调用的名称、注释及顺序，结果含同句柄读回及保存重开读回。成功后真实编译保存版，并读回任务和版本；配置顺序不能视为实际运行。冲突或 unknown 停止，不重放、不替换、删除或重排，不默认比较或连接 PLC。
 
-替换已有 AM610 周期任务的一条 PROGRAM 调用时，用 task_call_replace。用户提供工程、任务、旧程序和新程序名。task_inspect 读取 taskId、configurationVersion、diskHash 及旧调用的 order 和完整 raw 元组（含原备注）。project_structure 取任务节点的 parentId，object_list 和 object_read 核实两个根级 PROGRAM 定义及哈希。旧调用须唯一，新程序尚未被该任务调用。成功后真实编译、按用户要求保存关闭重开；buildApplicable 为 false 时，对保存版复编。最终读回任务和适用版本。冲突停止，running 查询原操作，unknown 保留现场。
+替换已有 AM610 周期任务的一条 PROGRAM 调用时，用 task_call_replace。用户提供工程、任务、旧程序和新程序名。task_inspect 读取 taskId、configurationVersion、diskHash 及旧调用的 order 和完整 raw 元组（含原备注）。project_structure 取任务节点的 parentId，object_list 和 object_read 核实两个根级 PROGRAM 定义及哈希。旧调用须唯一，新程序尚未被该任务调用。成功后真实编译、按用户要求保存关闭重开；buildApplicable 为 false 时，对保存版复编。最终读回任务和适用版本。
 
 当 task_inspect 因非空备注将绑定列为 unresolved 时，保留该读数。仅当 coverageComplete、callsComplete 均为 true、枚举和解析读取失败为空，而且完整 raw 行名称唯一匹配、唯一候选的身份与同一 Application 根级 PROGRAM 的 object_read 一致时，可交由 task_call_replace 在原生句柄内精确复核。最终核对同时使用重开后的 programReads、原始行和对应定义；歧义或其他证据缺失时停止。
 
