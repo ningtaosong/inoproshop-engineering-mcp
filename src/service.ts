@@ -1,4 +1,5 @@
 import {placeholderReferenceConflict} from './library-guidance.js';
+import {shutdownImage} from './shutdown-evidence.js';
 import {clearTarget,validateClearResult} from './library-placeholder-clear.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -20,7 +21,8 @@ import {bindDirect,guardDirect} from './direct-project.js';
 import {verifyClosedResident} from './resident-reopen.js';
 import {explicitEarlyOpen} from './resident-early-open.js';
 import {residentHash} from './resident.js';
-import {savedRegistryBinding} from './resident-saved.js';
+import {savedRegistryBinding,residentDisk} from './resident-saved.js';
+import {diagnosticStderr,errorDetails} from './exit-journal.js';
 import {verifyRegistrationPreserved} from './resident-save.js';
 import {reserveProject,guardNewPath,createdSession} from './project-create.js';
 import {taskCallInventoryDifference,taskCreateInventoryView,taskConfigurationVersion,validateTaskPatch,buildApplies,configuredIntervalMs,isTaskAppendCall,validReplacement,TASK_CONFIGURATION_SCHEME,TASK_CREATE_ST_IMPLEMENTATION_TYPE} from './task-config.js';
@@ -54,6 +56,9 @@ export class EngineeringService {
   private calls=new Set<Promise<Reply>>();
   private ownedOperations=new Set<string>();
   private runningOperations=new Set<string>();
+  private shutdownCompleted=new Map<string,{operation:string;image:string}>();
+  private shutdownFailure?:Error;
+  private shutdownLast?:{registry:string;file:string;disk:string};
   constructor(readonly config: Config, readonly adapter: Adapter,private readonly pendingOptions:{probe?:ProcessProbe}={}) { this.store=new Store(config.dataDir); }
   private pending(exclude?:string){return assessPending(this.store,{...this.pendingOptions,owned:this.ownedOperations,running:this.runningOperations,exclude});}
   // Shared observation of the EXISTING pending gate. This does not admit a
@@ -90,6 +95,26 @@ export class EngineeringService {
     return this.admissionClosed && this.calls.size===0 && this.ownedOperations.size===0 &&
       this.runningOperations.size===0 && !this.persistencePoison && !this.store.hasLeaseAttempt() &&
       this.adapter.residentOwned?.()===false;
+  }
+  async shutdownRetained() {
+    if(this.adapter.residentOwned?.()!==true)return undefined;
+    if(this.shutdownFailure)throw this.shutdownFailure;
+    const refuse=()=>new DomainError('unknown','SHUTDOWN_OPERATION_UNCONFIRMED','本服务操作或正常退出证据不完整；仅保留原记录和租约，不恢复、不释放');
+    if(!this.admissionClosed||this.calls.size||this.runningOperations.size||this.persistencePoison||!this.ownedOperations.size||
+       this.shutdownCompleted.size!==this.ownedOperations.size||!this.shutdownLast||!this.adapter.assertResidentRelease)throw refuse();
+    await this.adapter.assertResidentRelease();
+    if(canonical(await this.store.registry())!==this.shutdownLast.registry||
+       canonical(await residentDisk(this.shutdownLast.file))!==this.shutdownLast.disk)throw refuse();
+    const operations=[];
+    for(const id of this.ownedOperations){
+      const expected=this.shutdownCompleted.get(id),op=await this.store.operation(id);
+      if(!expected||!op?.resident||op.status!=='succeeded'||canonical(op)!==expected.operation||!op.bridge||
+         await shutdownImage(op.bridge.directory)!==expected.image)throw refuse();
+      operations.push({operationId:id,operationHash:digest(expected.operation),evidenceHash:digest(expected.image)});
+    }
+    const leases=await this.store.retainedLeaseEvidence();
+    return {reason:'Closed owned resident; current completion evidence verified; leases deliberately retained',
+      policy:'resident-retained-shutdown-v1',operations,leases,historicalStatusRead:false,releaseInvoked:false};
   }
   async drain() {
     // call() may return running while admission/queue and native observation continue.
@@ -445,6 +470,25 @@ export class EngineeringService {
     if(op.tool==='project_create'&&op.creation&&!['succeeded','unknown'].includes(result.status)&&
       !(await this.store.registry()).projects.some(s=>pathKey(s.workingPath)===pathKey(op.creation!.projectPath)))
       await this.store.releaseSource(op.creation.projectPath);
+    if(op.resident&&op.status==='succeeded'&&this.ownedOperations.has(op.operationId)&&op.bridge){
+      // This cache is only an EOF optimization. Business verification and the
+      // original result have already committed; cache failure must not alter
+      // that result, poison admission, or repeat a native action/save.
+      try {
+        const image=await shutdownImage(op.bridge.directory),registry=await this.store.registry();
+        const current=registry.projects.find(s=>s.projectId===registry.activeProjectId);
+        if(!current||current.sessionMode!=='resident')throw Error('No active resident registry for shutdown evidence');
+        const disk=canonical(await residentDisk(current.workingPath));
+        this.shutdownCompleted.set(op.operationId,{operation:canonical(op),image});
+        this.shutdownLast={registry:canonical(registry),file:current.workingPath,disk};
+      }catch(cause){
+        if(!this.shutdownFailure){
+          this.shutdownFailure=Object.assign(new Error('Shutdown evidence cache failed after completed operation',{cause}),
+            {code:'SHUTDOWN_CACHE_UNCONFIRMED',operationId:op.operationId});
+          diagnosticStderr({kind:'shutdown-cache-failed',operationId:op.operationId,error:errorDetails(this.shutdownFailure),original:errorDetails(cause)});
+        }
+      }
+    }
   }
   private async bridge(op:Operation,command:string,session:Session,args:any):Promise<Reply> {
     await maintenanceGuard();await assertNotIsolated(this.store,session.projectId,[session.sourcePath,session.workingPath]);

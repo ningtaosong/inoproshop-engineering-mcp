@@ -23,6 +23,16 @@ export class LeaseFiles {
   private held=new Map<string,Image>();
   private transitions:Promise<unknown>=Promise.resolve();
   private probe:ProcessProbe;
+  private transitionFailure?:unknown;
+  // Read-only EOF check; retain every lock. Never interpret historical leases
+  // as ours, and never use an empty map as evidence of a successful acquisition.
+  async retainedEvidence() {return this.serial(async()=>{
+    if(this.transitionFailure!==undefined)throw this.transitionFailure;
+    const rows=[];
+    for(const file of [...this.held.keys()].sort()) {const current=await this.owned(file);rows.push({file,fileId:current.fileId,leaseId:current.record.leaseId});}
+    if(!rows.length)stop('LEASE_RETAIN_UNCONFIRMED','缺少本服务已确认租约；不能证明安全结束');
+    return rows;
+  });}
   constructor(private root:string,options:LeaseOptions={},private foreign:(owner:any,source?:string)=>Promise<void>) {this.probe=options.probe??probeProcess;}
   private async identity() {
     const id=await ownProcessIdentity(this.probe);
@@ -49,7 +59,9 @@ export class LeaseFiles {
   private serial<T>(run:()=>Promise<T>):Promise<T> {
     const next=this.transitions.then(run);this.transitions=next.catch(()=>{});return next;
   }
-  async acquire(file:string,source?:string) {return this.serial(()=>this.acquireOne(file,source));}
+  async acquire(file:string,source?:string) {return this.serial(async()=>{
+    try {await this.acquireOne(file,source);}catch(error){this.transitionFailure??=error;throw error;}
+  });}
   private async acquireOne(file:string,source?:string) {
     const guard=await this.guard(file);let primary:unknown;
     try {
@@ -87,7 +99,9 @@ export class LeaseFiles {
       try {await guard.close();}catch(cleanup){if(primary){const e=new DomainError('unknown','LOCK_CLEANUP_UNCONFIRMED','租约操作及排他标记清理均失败，保留两个异常和现场');Object.assign(e,{cause:primary,cleanup});throw e;}throw cleanup;}
     }
   }
-  async release(files?:string[]) {return this.serial(()=>this.releaseOwned(files??[...this.held.keys()]));}
+  async release(files?:string[]) {return this.serial(async()=>{
+    try {await this.releaseOwned(files??[...this.held.keys()]);}catch(error){this.transitionFailure??=error;throw error;}
+  });}
   private async releaseOwned(files:string[]) {
     const selected=[...new Set(files)].filter(f=>this.held.has(f)).sort(),guards=[];let primary:unknown;
     try {

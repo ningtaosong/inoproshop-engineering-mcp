@@ -109,7 +109,7 @@ async function fixture(t,{omitApplication=false}={}){
   })().catch(e=>n.error=e);return child;
  };
  const channel=new ResidentChannel(config,path.resolve('.'),{spawn:spawnHook,probe:async()=>n.running?{state:'running',identity}:{state:'exited'},occupancy:async()=>{}});
- const adapter={residentOwned:()=>channel.owned(),executeResident:(...a)=>channel.execute(...a),execute:()=>{throw Error('Forbidden batch fallback');},reconcile:()=>{throw Error('Forbidden exit reconcile');}};
+ const adapter={residentOwned:()=>channel.owned(),assertResidentRelease:()=>channel.assertReleaseReady(),waitForObservations:()=>channel.observe(),executeResident:(...a)=>channel.execute(...a),execute:()=>{throw Error('Forbidden batch fallback');},reconcile:()=>{throw Error('Forbidden exit reconcile');}};
  const service=new EngineeringService(config,adapter);
  t.after(async()=>{n.loops.forEach(clearInterval);if(n.child&&n.running){n.running=false;n.child.emit('exit',0,null);}await channel.observe();if(n.retainChangedLease)await assert.rejects(service.store.release(),e=>e.code==='LOCK_CHANGED');else await service.store.release();});
  const done=r=>waitForOperation(service.call.bind(service),r);
@@ -464,4 +464,75 @@ test('autosave preserves and saves other current user-unsaved source without rev
  const old=structuredClone(f.n.state.nodes[other]);const result=await f.change(await f.read(),'save-all');assert.equal(result.status,'succeeded',JSON.stringify(result));
  assert.deepEqual(f.n.state.nodes[other],old);const saved=JSON.parse(await fs.readFile(f.file,'utf8'));assert.deepEqual(saved.nodes[other],old);assert.equal(f.n.saves,1);
  assert.equal(result.data.saveReceipt.scope,'all current unsaved project contents');
+});
+
+function retainedLifecycle(f){
+ const events=[],errors=[],counts={status:0,release:0,close:0};
+ const life=new ServiceLifecycle({stopAdmission:()=>f.service.stopAdmission(),drain:()=>f.service.drain(),observe:()=>f.channel.observe(),
+  withoutLease:()=>f.service.shutdownWithoutLease(),retain:()=>f.service.shutdownRetained(),
+  status:async()=>{counts.status++;throw Error('Historical scan forbidden in this owned shutdown');},release:async()=>{counts.release++;},
+  close:async()=>{counts.close++;},record:async(event,data)=>events.push({event,data}),failed:e=>errors.push(e)});
+ return {life,events,errors,counts};
+}
+async function closedFixture(f,code=0,signal=null){f.n.running=false;f.n.child.emit('exit',code,signal);await f.channel.observe();}
+test('retained shutdown: production current operations and normal exit avoid history without releasing leases',async t=>{
+ const f=await fixture(t);assert.equal((await f.read()).status,'succeeded');await f.service.drain();
+ const locks=await f.service.store.retainedLeaseEvidence(),images=await Promise.all(locks.map(x=>fs.readFile(x.file)));
+ f.service.store.operations=async()=>{throw Error('Unrelated history must not be scanned');};
+ const x=retainedLifecycle(f),ending=x.life.request('stdin-end');await new Promise(r=>setTimeout(r,20));
+ assert.equal(x.counts.close,0,'live IDE/observation is still awaited');await closedFixture(f);await ending;
+ assert.deepEqual(x.counts,{status:0,release:0,close:1});assert.deepEqual(x.errors,[]);
+ assert.deepEqual(x.events.map(e=>e.event),['shutdown-requested','observations-settled','lease-retained','shutdown-completed']);
+ assert.equal(x.events[2].data.operations.length,2);assert.equal(x.events[2].data.historicalStatusRead,false);
+ for(let i=0;i<locks.length;i++)assert.deepEqual(await fs.readFile(locks[i].file),images[i]);
+});
+test('retained shutdown: autosaved file and published save-chain remain unchanged',async t=>{
+ const f=await fixture(t),changed=await f.change(await f.read(),'shutdown-save');assert.equal(changed.status,'succeeded');
+ const op=await f.service.store.operation(changed.operationId),raw=await fs.readFile(f.service.store.file('operations/'+op.operationId+'.json'));
+ await closedFixture(f);const x=retainedLifecycle(f);await x.life.request('stdin-end');assert.deepEqual(x.errors,[]);
+ assert.equal(f.n.saves,1);assert.equal(f.n.writes,1);assert.deepEqual(await fs.readFile(f.service.store.file('operations/'+op.operationId+'.json')),raw);
+});
+for(const fault of ['operation','ipc','missing-ipc','extra-ipc','registry','disk','lease','cache-missing','nonzero','signal','missing-exit'])
+ test('retained shutdown refuses changed or incomplete evidence: '+fault,async t=>{
+  const f=await fixture(t),r=await f.read(),op=await f.service.store.operation(r.operationId);await f.service.drain();
+  if(fault==='operation'){op.finishedAt='2000-01-01T00:00:00.000Z';await f.service.store.saveOp(op);}
+  if(fault==='ipc')await fs.appendFile(path.join(op.bridge.directory,'result.json'),' ');
+  if(fault==='missing-ipc')await fs.rename(path.join(op.bridge.directory,'completed.json'),path.join(f.root,'removed-completion.json'));
+  if(fault==='extra-ipc')await fs.writeFile(path.join(op.bridge.directory,'late.json'),'{}');
+  if(fault==='registry'){const registry=await f.service.store.registry();registry.revision++;await f.service.store.put('registry.json',registry);}
+  if(fault==='disk')await fs.appendFile(f.file,'external');
+  if(fault==='lease'){await fs.appendFile(f.service.store.file('service.lock'),' ');f.n.retainChangedLease=true;}
+  if(fault==='cache-missing')f.service.shutdownCompleted.delete(op.operationId);
+  await closedFixture(f,fault==='nonzero'?1:0,fault==='signal'?'SIGTERM':null);
+  if(fault==='missing-exit')await fs.rename(path.join(f.n.intent.directory,'process-exit.json'),path.join(f.root,'removed-exit.json'));
+  const x=retainedLifecycle(f);await x.life.request('stdin-end');assert(x.errors.length>0);assert.equal(x.counts.release,0);assert.equal(x.counts.status,0);
+  assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.equal((await f.service.store.operation(r.operationId)).status,'succeeded');
+  assert.equal(x.events.at(-1).data.errorCount,x.errors.length);
+ });
+test('retained shutdown cache failure after success preserves business reply, ledger and first cause',async t=>{
+ const f=await fixture(t),saveOp=f.service.store.saveOp.bind(f.service.store);let firstOp;
+ f.service.store.saveOp=async op=>{await saveOp(op);if(op.status==='succeeded'&&op.tool==='object_read'){
+  firstOp=op.operationId;await fs.mkdir(path.join(op.bridge.directory,'not-an-immutable-file'));
+ }};
+ const result=await f.read();assert.equal(result.status,'succeeded');assert.equal(result.operationId,firstOp);
+ const file=f.service.store.file('operations/'+firstOp+'.json'),raw=await fs.readFile(file),cause=f.service.shutdownFailure;
+ assert.equal(cause.code,'SHUTDOWN_CACHE_UNCONFIRMED');assert.equal(cause.cause.code,'SHUTDOWN_EVIDENCE_UNCONFIRMED');
+ assert.equal(f.service.persistencePoison,undefined);assert.equal((await f.read()).status,'succeeded');assert.equal(f.service.shutdownFailure,cause);
+ await closedFixture(f);const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0],cause);assert.equal(x.counts.release,0);assert.equal(x.counts.status,0);assert.deepEqual(await fs.readFile(file),raw);
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+test('retained shutdown failed lease transition cannot be converted to normal EOF',async t=>{
+ const f=await fixture(t),lock=path.join(f.root,'uncertain.lock');await fs.writeFile(lock+'.reclaim','preserved marker');
+ await assert.rejects(f.service.store.lease(lock),e=>e.code==='LOCK_RECLAIM_BUSY');await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');assert.equal(x.errors[0].code,'LOCK_RECLAIM_BUSY');assert.equal(x.counts.release,0);assert.equal(x.counts.status,0);
+ assert.equal(await fs.readFile(lock+'.reclaim','utf8'),'preserved marker');
+});
+test('archived lifecycle still scans history after current resident completed and exited', {skip:!process.env.INOPRO_OLD_LIFECYCLE},async t=>{
+ const {ServiceLifecycle:Old}=await import(process.env.INOPRO_OLD_LIFECYCLE);const f=await fixture(t);await f.read();await closedFixture(f);
+ let status=0,retained=0;await new Old({stopAdmission:()=>f.service.stopAdmission(),drain:()=>f.service.drain(),observe:()=>f.channel.observe(),
+  withoutLease:()=>f.service.shutdownWithoutLease(),retain:async()=>{retained++;return f.service.shutdownRetained();},
+  status:async()=>{status++;return {status:'unknown',data:{writeFrozen:true,pending:[{status:'unknown'}]}};},
+  release:async()=>{throw Error('must retain');},close:async()=>{},record:async()=>{},failed:e=>{throw e;}}).request('stdin-end');
+ assert.equal(status,1);assert.equal(retained,0,'old production path ignores current completion proof and enters global status');
 });

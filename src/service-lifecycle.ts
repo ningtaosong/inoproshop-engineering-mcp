@@ -15,6 +15,7 @@ export interface LifecycleActions {
   drain():Promise<void>;
   observe():Promise<void>;
   withoutLease?():boolean;
+  retain?():Promise<any|undefined>;
   status():Promise<any>;
   release():Promise<void>;
   close():Promise<void>;
@@ -56,6 +57,10 @@ export class ServiceLifecycle {
       // existing lease-retained journal used as resident reopen evidence.
       await this.log('lease-unacquired',{leaseAttempted:false,releaseInvoked:false,historicalStatusRead:false});
     }else {
+      let retained:any,assessed=true;
+      if(!this.errors.length&&this.actions.retain)assessed=await this.phase('retained-evidence',async()=>{retained=await this.actions.retain!();});
+      if(retained!==undefined||!assessed)await this.log('lease-retained',retained??{reason:'Current completion evidence unconfirmed; no release'});
+      else {
       let status:any;
       await this.phase('status',async()=>{status=await this.actions.status();});
       const pending=status?.data?.pending;
@@ -63,6 +68,7 @@ export class ServiceLifecycle {
         await this.phase('release',()=>this.actions.release());
       else await this.log('lease-retained',{reason:'Original release prerequisites not met',status:status?.status??null,
         writeFrozen:status?.data?.writeFrozen??null,pendingCount:Array.isArray(pending)?pending.length:null});
+      }
     }
     await this.phase('transport-close',()=>this.actions.close());
     await this.log('shutdown-completed',{errorCount:this.errors.length,operationSuccessNotImplied:true});

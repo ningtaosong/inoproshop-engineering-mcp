@@ -68,6 +68,7 @@ export class Store {
   // acquire can publish a lock and then fail before ownership is confirmed.
   private acquisitionAttempted=false;
   hasLeaseAttempt(){return this.acquisitionAttempted;}
+  retainedLeaseEvidence(){return this.leases.retainedEvidence();}
   constructor(readonly root: string, options: LeaseOptions = {}) {
     this.leases=new LeaseFiles(root,options,async(owner,source)=>{
       if(pathKey(owner.dataDir)===pathKey(this.root))return;
