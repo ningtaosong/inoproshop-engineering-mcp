@@ -16,6 +16,21 @@
 - 旧固定0.42.1生产生命周期控制：1/1，确认已有本服务完成证据时仍进入全局status；这不执行真实IDE。
 - 构建及类型检查通过。各组分别记录，不累加；默认环境200ms历史问题未重验或修改。
 
-本轮计划唯一真实验证：中性已保存独立夹具，由一次DSH CLI任务resident打开、读取PLC_PRG；核对后按明确授权正常关闭这份工程，再正常SDK关闭。不得修改、保存、编译或发送第二次模型任务。实际结果将另行追加，不以计划代替验收。
+## 唯一真实连接及收尾结果
+
+受验产品 `4656c7ee66f8`（完整提交见包内fixed-source.json），固定构建 `D:\InoPro-Fixed\0.42.2-4656c7ee66f8`。原日常0.42.0入口、Codex及原登记目录不变；临时CLI配置沿用已验账号依赖，38项输入/输出Schema、说明保持，初始化正文仅改版本，客户端含标题65,031／65,536字节。
+
+唯一模型任务实际发出12次MCP调用：environment_inspect 2、session_status 3、project_list 1、project_open 1、operation_status 5。一次resident打开成功，原操作 `8260a6ed-af84-445f-8431-dec733b2f825` 保持succeeded；没有修改、保存、编译。打开仍在进行时，额外session_status遇到未决集合在评估期间变化，返回 `unknown / CORRUPT_RECORD: unresolved set changed during assessment`。模型随后停止，未执行PLC_PRG独立源码读取；没有重发任务、历史查询或reconcile。因此原定打开→读取任务只部分完成，状态查询问题另列，未在本分支扩大修复。
+
+新工程 `D:\InoPro-EngineeringExit-20261130\engineering\AM610_ShutdownRead.project` 来自已核实中性归档，主文件前后SHA-256均为 `89b804a220e213c53ec09f4f38e87b6dd9b68f704c9d063c04535fdbea4a3173`。关闭前标题有未保存标记，先暂停；用户随后明确允许本测试实例不保存关闭。一次正常CloseMainWindow后核实保存提示，命令行向已核对的标准“否(&N)”按钮派发一次正常消息，鼠标/键盘输入0、强杀0。UIAutomation显示名与原生带助记符文本不同导致一次**派发前**核对拒绝，保留原记录；实际不保存选择只派发一次。没有将这一维护操作加入产品提示自动确认规则。
+
+IDE72300／创建身份639315986984755486的原生child退出回执为0、无signal；首次独立Windows观察器在等待授权期间达到8分钟界限，**未取得IDE独立Windows退出记录**，不能补造。SDK33936与正式MCP78144在shutdown前另有句柄观察，两者实际Windows退出码0，SDK及客户端事件也为0／无signal。正式MCP的EOF `01:36:53.067Z` 到客户端观察退出 `01:36:53.126Z` 为 **59ms**；Windows句柄记录退出时点为 `01:36:53.1147264Z`。正式连接没有SIGTERM或kill请求。
+
+原生命周期四事件 `shutdown-requested → observations-settled → lease-retained → shutdown-completed` 完整，errorCount=0；核对本服务唯一成功操作与两份自有租约，未做EOF历史状态全扫描、未释放租约。该场景的工程使用后退出补修实测通过，不能替代未完成的源码读取、保存后真实重接或所有工程的正常退出保证。已验保存链/重开保护的离线回归保持；本轮不再做真实编辑或重开。
+
+事前36,510项保全材料中，旧操作账本、IPC、检查点、历史unknown及配置无字节变化；只更新正常登记和当前service.lock，旧service.lock由既有正式机制归档且字节相同。新增1项正常打开账本等26项材料，原11项unknown不变。两份当前锁刻意保留，不删除。新工程附属文件变化见包内清单，不宣称整个目录不变。
+
+最初UTF-8追踪摘要和退出证明脚本各有一次编码配置错误，均发生在辅助取证层，未派发工程动作；修正后的独立记录和原错误保留。原答复仍按模型当时可见的running/unknown报告，不用外层后来读到的成功账本改写。
+
 
 无工程补修与原首败见[0.42.1记录](cli-normal-shutdown-guard.md)。历史unknown、隔离、原失败、默认性能、崩溃根因、CmpLog、脚本信任、Desktop及PLC运行限制保持。
