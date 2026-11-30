@@ -109,7 +109,14 @@ export class ResidentChannel {
   // Retain child/ownership: a normal exit permits lease release only during
   // server shutdown, never batch fallback, relaunch or cross-service takeover.
  }
- private async live(){if(this.failure)throw this.failure;if(this.exited||!this.child?.pid||!this.identity)throw new DomainError('unknown','RESIDENT_INSTANCE_LOST','原IDE实例无法确认；不重开或重放');const p=await(this.hooks.probe??probeProcess)(this.child.pid);if(p.state!=='running'||!sameProcess(p.identity,this.identity))throw new DomainError('unknown','RESIDENT_INSTANCE_CHANGED','原IDE创建身份或运行状态不符');}
+ private async live(){
+  if(this.failure)throw this.failure;
+  if(this.exited||!this.child?.pid||!this.identity)throw new DomainError('unknown','RESIDENT_INSTANCE_LOST','原IDE实例无法确认；不重开或重放');
+  const p=await(this.hooks.probe??probeProcess)(this.child.pid);
+  // A process event can arrive while the independent identity probe awaits.
+  if(this.failure)throw this.failure;
+  if(this.exited||p.state!=='running'||!sameProcess(p.identity,this.identity))throw new DomainError('unknown','RESIDENT_INSTANCE_CHANGED','原IDE创建身份或运行状态不符');
+ }
  private async wait(file:string,deadline:number,tick?:()=>Promise<void>){for(;;){await this.live();const fail=await readJson(path.join(this.root!,'first-error.json'));if(fail)throw new DomainError('unknown','RESIDENT_NATIVE_ERROR',JSON.stringify(fail));const value=await readJson(file);if(value)return value;if(tick)await tick();if(await readJson(path.join(this.root!,'receiver-stopped.json')))throw new DomainError('unknown','RESIDENT_RECEIVER_STOPPED','原接收器已停止，保留现场');if(Date.now()>=deadline)throw new DomainError('unknown','RESIDENT_TIMEOUT','本次请求超时，停止派发；不关闭或重放');await new Promise(r=>setTimeout(r,50));}}
  private async launch(project:string){
   if(this.config.noUI)throw new DomainError('unsupported','RESIDENT_REQUIRES_UI','此原生主线程入口需要UI宿主；不自动降级');
@@ -188,6 +195,9 @@ export class ResidentChannel {
     await exclusiveJson(path.join(directory,'saved-channel-accepted.json'),{scheme:SAVE_POLICY,requestHash:residentHash(envelope),receiptHash:residentHash(result.data?.saveReceipt),beforeDisk:initialDisk,afterDisk:finalDisk});
    }else if(result.status==='succeeded'&&!equal(finalDisk,initialDisk))throw Error('File changed during read/no-op request');
    await exclusiveJson(path.join(directory,'service-verification.json'),{passed:true,launchId:this.launchId,sequence:this.sequence,requestHash:residentHash(envelope),resultHash:residentHash(result),processIdentity:this.identity,processState:'running',exitRequiredForRequest:false,diskHash:finalDisk.diskHash});
+   // Disk observation and evidence publication above are asynchronous. Reject
+   // an exit already observed before returning; do not wait for a future exit.
+   await this.live();
    if(saved)this.originalFileId=finalDisk.fileIdentity;
    if(result.status!=='succeeded'&&result.data?.recoverableRejection!==true)this.failure=new DomainError('unknown','RESIDENT_STOPPED','原请求未成功；此会话停止后续派发');return result;
   }catch(e:any){if(this.child){this.failure??=e;try{await exclusiveJson(path.join(this.root!,'stop.json'),{error:errorDetails(e),sequence:this.sequence,save:false,close:false});}catch{};}throw e instanceof DomainError?e:new DomainError('unknown','RESIDENT_EVIDENCE_ERROR',e.message);}

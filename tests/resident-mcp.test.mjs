@@ -692,3 +692,46 @@ for(const fault of ['struct-extra','after-embedded','save-throw','save-dirty','s
  const count=f.n.requests.length,writes=f.n.writes,saves=f.n.saves;await f.add(r,'later');assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,writes);assert.equal(f.n.saves,saves);
  assert.equal(writes,1);assert.equal(saves,['struct-extra','after-embedded'].includes(fault)?0:1);
 });
+
+// Deterministic boundary: native exit arrives while the Node verifier is
+// publishing its last evidence, before execute returns to EngineeringService.
+for(const action of ['read','build','struct'])for(const event of ['nonzero','signal','close','error'])
+test('resident final publication stops observed '+event+' before '+action+' returns',async t=>{
+ const f=await(action==='struct'?structFixture(t):fixture(t)),before=await f.read();
+ const open=fs.open.bind(fs);let observed=0;const first=Error('process error during verification publication');
+ t.mock.method(fs,'open',async(file,...args)=>{
+  const handle=await open(file,...args);
+  if(String(file).startsWith(f.config.dataDir)&&path.basename(String(file))==='service-verification.json'&&!observed){
+   const sync=handle.sync.bind(handle);t.mock.method(handle,'sync',async()=>{
+    await sync();observed++;
+    if(event==='error')f.n.child.emit('error',first);
+    else {f.n.running=false;if(event==='close')f.n.child.emit('close',null,null);else f.n.child.emit('exit',event==='nonzero'?1:null,event==='signal'?'SIGTERM':null);}
+   });
+  }
+  return handle;
+ });
+ const requestId='final-publication-'+action;
+ const invoke=()=>action==='struct'?f.add(before,requestId):action==='build'?f.call('project_build',{...f.target,requestId,expectedResidentVersion:before.data.residentVersion}):f.read();
+ const result=await invoke();assert.equal(observed,1);assert.equal(result.status,'unknown',JSON.stringify(result));
+ const ledger=await f.service.store.operation(result.operationId);assert.equal(ledger.status,'unknown');
+ assert.equal((await f.call('operation_status',{operationId:result.operationId,reconcile:true})).status,'unknown');
+ const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);
+ if(action!=='read')assert.equal((await invoke()).operationId,result.operationId);
+ assert.equal(f.n.writes,action==='struct'?1:0);assert.equal(f.n.saves,action==='struct'?1:0);
+ const stop=await readJson(path.join(f.n.intent.directory,'stop.json'));assert(stop.error);
+ if(event==='error')assert.equal(stop.error.message,first.message);
+ assert.equal((await readJson(path.join(f.config.dataDir,'ipc',result.operationId,'result.json'))).status,'succeeded','raw native completion is preserved separately');
+});
+
+for(const event of ['exit','error'])test('resident live probe rechecks event observed during probe await: '+event,async t=>{
+ const f=await fixture(t),probe=f.channel.hooks.probe;
+ t.mock.method(f.channel.hooks,'probe',async(...args)=>{const value=await probe(...args);if(event==='exit'){f.n.running=false;f.n.child.emit('exit',1,null);}else f.n.child.emit('error',Error('error after probe observation'));return value;});
+ await assert.rejects(f.channel.live());
+});
+
+test('resident exit after completed response does not rewrite previous success',async t=>{
+ const f=await fixture(t),r=await f.read(),file=f.service.store.file('operations/'+r.operationId+'.json'),raw=await fs.readFile(file);
+ f.n.running=false;f.n.child.emit('exit',1,null);await f.channel.observe();
+ assert.equal((await f.read()).status,'unknown');assert.deepEqual(await fs.readFile(file),raw);
+ assert.equal(f.n.requests.length,2);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
