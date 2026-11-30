@@ -36,7 +36,7 @@ export const schemas = {
   project_open: z.object({ ...request, sessionMode:z.enum(['resident','batch']).optional().describe('连续流程显式resident：打开和只读不保存；实际修改读回后保存原路径并保持打开。省略或batch保留旧批处理语义。'), projectPath: z.string().min(1).max(2048), applicationId: uuid.optional() }).strict(),
   project_open_copy: z.object({ ...request, sourcePath: z.string().min(1).max(2048), applicationId: uuid.optional() }).strict(),
   project_activate: z.object({ ...request, projectId:uuid, applicationId:uuid.optional() }).strict(),
-  object_list: z.object({ ...target, expectedResidentVersion:hash.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(50) }).strict(),
+  object_list: z.object({ ...target, expectedResidentVersion:hash.optional().describe('resident 清单：首查 offset=0 默认省略，读取当前视图；project_open 的版本仅对应打开时点。续页传本次清单返回的 residentVersion。显式传值始终严格校验。'), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(50) }).strict(),
   object_read: z.object({ ...target, objectId: uuid }).strict(),
   project_search:z.object({...target,query:z.string().min(1).max(256),caseSensitive:z.boolean().default(false),matchMode:z.enum(['literal','identifier']).default('literal'),
     areas:z.array(z.enum(['name','declaration','implementation'])).min(1).max(3).default(['name','declaration','implementation']),

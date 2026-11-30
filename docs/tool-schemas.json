@@ -1014,6 +1014,7 @@
             ]
           },
           "expectedResidentVersion": {
+            "description": "resident 清单：首查 offset=0 默认省略，读取当前视图；project_open 的版本仅对应打开时点。续页传本次清单返回的 residentVersion。显式传值始终严格校验。",
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },

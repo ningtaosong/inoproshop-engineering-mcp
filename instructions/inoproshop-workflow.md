@@ -4,7 +4,7 @@ InoProShop MCP 0.43.0候选版，38项工具。先environment_inspect、session_
 
 ## 连续操作优先规则
 
-默认project_open(sessionMode="resident")打开指定文件，自有IDE保持打开。object_list/read定位Application根无子对象的普通ST POU或限定STRUCT；code_apply_change只改POU实现，保留声明。expectedHash=当前contentHash、expectedResidentVersion=当前residentVersion；同版续页，excluded为未覆盖。内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit(action="add-struct-field")仅向完整非空根普通STRUCT新增单个无初值BOOL/DINT/TIME字段；已有字段也限这三类，name/type必填，initializer禁传。另绑定当前expectedSnapshot/expectedDiskHash；重复名、特殊声明、嵌套、数组或解析缺口拒绝。按可信边界插入，读回后自动保存并保持打开。
+默认project_open(sessionMode="resident")打开原文件并保持。object_list首查offset=0省略expectedResidentVersion；续页用该清单residentVersion。根普通ST POU或限定STRUCT写入前用object_read：expectedHash取其contentHash，expectedResidentVersion取其residentVersion；code_apply_change只改实现。excluded为未覆盖，内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit(action="add-struct-field")仅向完整非空根普通STRUCT新增单个无初值BOOL/DINT/TIME字段；已有字段也限这三类，name/type必填，initializer禁传。另绑定当前expectedSnapshot/expectedDiskHash；重复名、特殊声明、嵌套、数组或解析缺口拒绝。按可信边界插入，读回后自动保存并保持打开。
 
 每次实际修改经严格读回后自动保存原路径，保存核实通过才成功，保持工程打开。保存提交当前工程全部未保存内容，不限目标对象。只读/相同内容不保存；不另要逐次保存确认。旧版本/编译失效，下次读取使用新版本；保存不明、外部磁盘变化或unknown立即停止，不重存、回滚或恢复旧请求。未提供手动接纳版本工具。
 
