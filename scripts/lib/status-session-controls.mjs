@@ -21,3 +21,10 @@ export function validateControl(command,state,proof){
  assert.equal(proof.nativeEvidenceVerified,true);assert.equal(proof.activeOperations,0);
  return {kind:'finish'};
 }
+
+// The claim starts before any asynchronous proof read; rejected commands release
+// it, accepted finish remains separately consumed by the controller.
+export async function withControlClaim(gate,action){
+ if(gate.busy)return {claimed:false};gate.busy=true;
+ try{return {claimed:true,value:await action()};}finally{gate.busy=false;}
+}

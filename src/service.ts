@@ -63,7 +63,7 @@ export class EngineeringService {
   private runningOperations=new Set<string>();
   // One process-local witness of a completed owned open. Not an admission token,
   // persisted receipt or shutdown proof; optional capture cannot affect business.
-  private statusOpenCompletion?:{id:string;beforeOperation:string;afterOperation:string;beforeRegistry:string;afterRegistry:string};
+  private statusOpenCompletion?:{id:string;afterOperation:string;beforeRegistry:string;afterRegistry:string};
   private shutdownCompleted=new Map<string,{operation:string;image:string}>();
   private shutdownFailure?:Error;
   private shutdownLast?:{registry:string;file:string;disk:string};
@@ -169,11 +169,28 @@ export class EngineeringService {
     if(!w||this.persistencePoison||before.globalFrozen||!running.has(w.id)||!this.ownedOperations.has(w.id)||
        canonical(before.isolation)!==canonical(after.isolation))return false;
     const rows=before.operations.filter(o=>o.operationId===w.id),next=after.operations.filter(o=>o.operationId===w.id);
-    if(rows.length!==1||next.length!==1||![w.beforeOperation,w.afterOperation].includes(canonical(rows[0]))||canonical(next[0])!==w.afterOperation)return false;
+    if(rows.length!==1||next.length!==1||canonical(next[0])!==w.afterOperation)return false;
+    if(canonical(rows[0])!==w.afterOperation&&!this.sameOpeningRequest(rows[0],next[0]))return false;
     // Preserve every other row, its order and unknown fields. No name matching,
     // broad status-error retry, historical reconcile or terminal rewrite.
     if(canonical(before.operations.map(o=>o.operationId===w.id?next[0]:o))!==canonical(after.operations))return false;
     return [w.beforeRegistry,w.afterRegistry].includes(canonical(before.registry))&&canonical(after.registry)===w.afterRegistry;
+  }
+  private sameOpeningRequest(before:Operation,after:Operation):boolean {
+    if(before.status!=='running'||after.status!=='succeeded'||before.tool!=='project_open'||after.resident!==true||
+       Object.hasOwn(before,'finishedAt')||Object.hasOwn(before,'response'))return false;
+    // This service already accepted the exact original request. A read begun
+    // before launch may lack subsequently published process/project evidence;
+    // it must not lose or alter any evidence it DID read. Only object-property
+    // additions are possible; arrays, null, text and types remain exact.
+    for(const key of ['schemaVersion','operationId','requestId','tool','args','fingerprint','ownerPid','ownerIdentity','startedAt','registryVersion'] as const)
+      if(canonical(before[key])!==canonical(after[key]))return false;
+    const extendsImage=(a:unknown,b:unknown):boolean=>{
+      if(canonical(a)===canonical(b))return true;
+      if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)||Array.isArray(b))return false;
+      return Object.entries(a).every(([key,value])=>Object.hasOwn(b,key)&&extendsImage(value,(b as Record<string,unknown>)[key]));
+    };
+    return extendsImage({...before,status:'succeeded'},after);
   }
   private async observedProject(state:Awaited<ReturnType<typeof assessPending>>,s:Session) {
     if(this.persistencePoison||state.globalFrozen)return {availability:'global-frozen',writeFrozen:true};
@@ -432,9 +449,9 @@ export class EngineeringService {
     // Reobserving identical terminal evidence is not a new completion.
     if(op.status===result.status&&op.finishedAt&&canonical(op.response)===canonical(response))return;
 
-    let statusOpenBefore:{operation:string;registry:Registry}|undefined,statusOpenAfter:Registry|undefined;
+    let statusOpenBefore:Registry|undefined,statusOpenAfter:Registry|undefined;
     if(op.tool==='project_open'&&op.resident&&op.status==='running'&&result.status==='succeeded'&&this.ownedOperations.has(op.operationId)) {
-      try{statusOpenBefore={operation:canonical(op),registry:await this.store.registry()};}
+      try{statusOpenBefore=await this.store.registry();}
       catch(cause){diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
     }
     const switching=['project_create','project_open','project_open_copy','project_activate'].includes(op.tool);
@@ -468,7 +485,7 @@ export class EngineeringService {
         // Reconstruct only the already-verified activate transition; arbitrary
         // concurrent registry changes cannot become a trusted completion image.
         if(statusOpenBefore)try {
-          const r=structuredClone(statusOpenBefore.registry);
+          const r=structuredClone(statusOpenBefore);
           if(r.revision===op.activation.revision&&r.activeProjectId===op.activation.previousActiveProjectId&&r.lastTransitionOperationId!==op.operationId){
             const i=r.projects.findIndex(p=>p.projectId===committed.projectId);
             if(i<0)r.projects.push(committed);else r.projects[i]=committed;
@@ -507,8 +524,8 @@ export class EngineeringService {
     op.response={...result,operationId:op.operationId,requestId:op.requestId};
     await this.store.saveOp(op);
     if(statusOpenBefore&&statusOpenAfter&&op.status==='succeeded')try {
-      this.statusOpenCompletion={id:op.operationId,beforeOperation:statusOpenBefore.operation,afterOperation:canonical(op),
-        beforeRegistry:canonical(statusOpenBefore.registry),afterRegistry:canonical(statusOpenAfter)};
+      this.statusOpenCompletion={id:op.operationId,afterOperation:canonical(op),
+        beforeRegistry:canonical(statusOpenBefore),afterRegistry:canonical(statusOpenAfter)};
     }catch(cause){diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
     // 失败的新目标只释放自己的临时源锁；不释放服务锁或已登记工程的锁。unknown 原锁保留。
     if(!op.resident && switching && !['succeeded','unknown'].includes(result.status) && op.project &&

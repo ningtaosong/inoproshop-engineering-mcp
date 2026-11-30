@@ -607,3 +607,56 @@ for(const fault of ['late-final-check','missing-witness','witness-read-failed','
  assert.deepEqual(await fs.readFile(recordFile),record,'status must not republish completion/finishedAt');
  assert.equal(f.n.requests.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.equal(f.n.builds,0);
 });
+
+test('status consistency: open launch publication occurs after original status read',async t=>{
+ let status;
+ const f=await fixture(t,{omitApplication:true,onOpening:async({service,opening})=>{
+  const reached=barrier(),resume=barrier(),execute=service.adapter.executeResident.bind(service.adapter);
+  service.adapter.executeResident=async(...args)=>{reached.release();await resume.promise;return execute(...args);};
+  await reached.promise;
+  const operations=service.store.operations.bind(service.store);let once=true;
+  service.store.operations=async()=>{const rows=await operations();if(once){once=false;resume.release();await opening;}return rows;};
+  status=await statusWire(service);
+ }});
+ assert.equal(status.status,'succeeded',JSON.stringify(status));assert.equal(status.data.session.projectId,f.opened.data.session.projectId);
+ assert.equal(f.n.requests.length,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+
+for(const mutation of ['missing-request','wrong-request','wrong-owner','unknown-field','array-change','null-string','bridge-path','terminal-on-running'])
+ test('status consistency: launch progress does not hide '+mutation,async t=>{
+ let status,committed,file;
+ const f=await fixture(t,{omitApplication:true,onOpening:async({service,opening})=>{
+  const reached=barrier(),resume=barrier(),execute=service.adapter.executeResident.bind(service.adapter);
+  service.adapter.executeResident=async(...args)=>{reached.release();await resume.promise;return execute(...args);};await reached.promise;
+  const operations=service.store.operations.bind(service.store);let once=true;
+  service.store.operations=async()=>{const rows=await operations();if(once){once=false;const old=rows.find(o=>o.status==='running'&&o.tool==='project_open');
+   if(mutation==='missing-request')delete old.fingerprint;
+   if(mutation==='wrong-request')old.args.projectPath+='other';
+   if(mutation==='wrong-owner')old.ownerIdentity.startId='different';
+   if(mutation==='unknown-field')old.unrecognized={keep:'must not disappear'};
+   if(mutation==='array-change')old.dispatchFiles=[];
+   if(mutation==='null-string')old.bridge.launchId=null;
+   if(mutation==='bridge-path')old.bridge.directory+='other';
+   if(mutation==='terminal-on-running')old.finishedAt='2000-01-01T00:00:00Z';
+   resume.release();const result=await opening;file=service.store.file('operations/'+result.operationId+'.json');committed=await fs.readFile(file);
+  }return rows;};status=await statusWire(service);
+ }});
+ assert.equal(status.status,'conflict',JSON.stringify(status));assert.equal(status.data,undefined);
+ assert.deepEqual(await fs.readFile(file),committed);assert.equal(f.n.requests.length,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+
+for(const stage of ['accepted','project-bound','native-start-bound'])test('status consistency: normal early open window '+stage,async t=>{
+ let status;
+ const f=await fixture(t,{omitApplication:true,onOpening:async({service,opening})=>{
+  const reached=barrier(),resume=barrier();
+  if(stage==='accepted'){const execute=service.execute.bind(service);service.execute=async(...a)=>{reached.release();await resume.promise;return execute(...a);};}
+  if(stage==='project-bound'){const bridge=service.residentBridge.bind(service);service.residentBridge=async(...a)=>{reached.release();await resume.promise;return bridge(...a);};}
+  if(stage==='native-start-bound'){const execute=service.adapter.executeResident.bind(service.adapter);service.adapter.executeResident=(req,dir,start)=>execute(req,dir,async(...a)=>{await start(...a);reached.release();await resume.promise;});}
+  await reached.promise;
+  const operations=service.store.operations.bind(service.store);let once=true;
+  service.store.operations=async()=>{const rows=await operations();if(once){once=false;resume.release();await opening;}return rows;};
+  status=await statusWire(service);
+ }});
+ assert.equal(status.status,'succeeded',JSON.stringify(status));assert.equal(status.data.session.projectId,f.opened.data.session.projectId);
+ assert.equal(status.data.pending.length,0);assert.equal(f.n.requests.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
