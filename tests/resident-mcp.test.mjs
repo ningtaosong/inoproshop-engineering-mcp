@@ -15,7 +15,7 @@ test('archived native declaration and ST pair is a supported root PROGRAM',async
  const archive=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
  for(const {dependencies:s} of archive.snapshots){const id='76817b8e-cf3d-4b51-82a0-fb6e8bc7c778',raw=structuredClone(s),r=residentObject(s,id,s.applications[0]);assert.equal(r.objectId,id);assert.equal(r.implementation,s.nodes[id].implementation);assert.deepEqual(r.embeddedObjectTypes,s.nodes[id].embeddedObjectTypes);assert.deepEqual(s,raw);}
 });
-async function fixture(t,{omitApplication=false}={}){
+async function fixture(t,{omitApplication=false,onOpening}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'InoPro resident ')),file=path.join(root,'case.project');await fs.writeFile(file,'fixed project');
  const identity={version:1,platform:process.platform,host:os.hostname().toLowerCase(),pid:12345,startId:'987654321'};
  const n={state:state(file),writes:0,saves:0,builds:0,requests:[],launches:0,fault:null,child:null,loops:[],running:true};
@@ -114,7 +114,9 @@ async function fixture(t,{omitApplication=false}={}){
  t.after(async()=>{n.loops.forEach(clearInterval);if(n.child&&n.running){n.running=false;n.child.emit('exit',0,null);}await channel.observe();if(n.retainChangedLease)await assert.rejects(service.store.release(),e=>e.code==='LOCK_CHANGED');else await service.store.release();});
  const done=r=>waitForOperation(service.call.bind(service),r);
  const call=async(name,args)=>{try{return await done(await service.call(name,args));}catch(e){if(typeof e.status!=='string'||typeof e.code!=='string')throw e;return {status:e.status,error:{code:e.code,message:e.message}};}};
- const opened=await call('project_open',{requestId:'open',projectPath:file,...(omitApplication?{}:{applicationId:APP}),sessionMode:'resident'});assert.equal(opened.status,'succeeded',JSON.stringify(opened));const target={projectId:opened.data.session.projectId,applicationId:APP,targetKind:'application'};
+ const opening=call('project_open',{requestId:'open',projectPath:file,...(omitApplication?{}:{applicationId:APP}),sessionMode:'resident'});
+ if(onOpening)await onOpening({service,n,opening});
+ const opened=await opening;assert.equal(opened.status,'succeeded',JSON.stringify(opened));const target={projectId:opened.data.session.projectId,applicationId:APP,targetKind:'application'};
  const read=()=>call('object_read',{...target,objectId:OBJ});
  const change=(r,requestId,implementation='x := 8; // 改动')=>call('code_apply_change',{...target,objectId:OBJ,requestId,expectedHash:r.data.contentHash,expectedResidentVersion:r.data.residentVersion,declaration:r.data.declaration,implementation});
  return {root,file,n,config,channel,service,call,target,read,change,opened};
@@ -535,4 +537,73 @@ test('archived lifecycle still scans history after current resident completed an
   status:async()=>{status++;return {status:'unknown',data:{writeFrozen:true,pending:[{status:'unknown'}]}};},
   release:async()=>{throw Error('must retain');},close:async()=>{},record:async()=>{},failed:e=>{throw e;}}).request('stdin-end');
  assert.equal(status,1);assert.equal(retained,0,'old production path ignores current completion proof and enters global status');
+});
+
+// The archived real query (8260a6ed, 2026-11-30) overlapped successful open.
+// Synthetic timing, real service/admission/finish and native evidence verifier.
+function barrier(){let release;const promise=new Promise(r=>release=r);return {promise,release};}
+test('status consistency: production open completes during pending assessment',async t=>{
+ let status;
+ const f=await fixture(t,{onOpening:async({service,opening})=>{
+  const reached=barrier(),resume=barrier(),finish=service.finish.bind(service);
+  service.finish=async(...a)=>{reached.release();await resume.promise;return finish(...a);};
+  await reached.promise;
+  const operations=service.store.operations.bind(service.store);let once=true;
+  service.store.operations=async()=>{const rows=await operations();if(once){once=false;resume.release();await opening;}return rows;};
+  status=await statusWire(service);
+ }});
+ assert.equal(status.status,'succeeded',JSON.stringify(status));
+ assert.equal(status.data.session.projectId,f.opened.data.session.projectId);
+ assert.equal(status.data.globalFrozen,false);assert.equal(status.data.writeFrozen,false);
+ assert.equal(status.data.pending.length,0);assert.equal(f.n.launches,1);assert.equal(f.n.requests.length,1);
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.equal(f.n.builds,0);
+});
+
+for(const fault of ['late-final-check','missing-witness','witness-read-failed','registry-field','operation-field','foreign-running','corrupt-registry','second-change','isolation-drift'])
+ test('status consistency: bounded observation '+fault,async t=>{
+ let status,attempts=0,record,recordFile,firstCapture;
+ const f=await fixture(t,{onOpening:async({service,n,opening})=>{
+  const reached=barrier(),resume=barrier(),finish=service.finish.bind(service);
+  service.finish=async(...a)=>{reached.release();await resume.promise;
+   if(fault==='witness-read-failed'){
+    const registry=service.store.registry.bind(service.store);let once=true;
+    service.store.registry=async()=>{if(once){once=false;firstCapture=Error('optional capture failed');throw firstCapture;}return registry();};
+   }
+   return finish(...a);
+  };
+  await reached.promise;
+  const observe=service.observedStatus.bind(service);service.observedStatus=async(...a)=>{attempts++;
+   if(fault==='second-change'&&attempts===2){const r=await service.store.registry();r.extra='second drift';await service.store.put('registry.json',r);}
+   return observe(...a);
+  };
+  const change=async()=>{
+   resume.release();const opened=await opening;assert.equal(opened.status,'succeeded');
+   recordFile=service.store.file('operations/'+opened.operationId+'.json');
+   if(fault==='missing-witness')service.statusOpenCompletion=undefined;
+   if(fault==='registry-field'){const r=await service.store.registry();r.unrelated='changed';await service.store.put('registry.json',r);}
+   if(fault==='operation-field'){const op=await service.store.operation(opened.operationId);op.unrelated='changed';await service.store.saveOp(op);}
+   if(fault==='foreign-running'){const op=await service.store.operation(opened.operationId);await service.store.saveOp({...op,operationId:randomUUID(),requestId:randomUUID(),status:'running',ownerPid:2147000001});}
+   if(fault==='corrupt-registry')await fs.writeFile(service.store.file('registry.json'),'{');
+   record=await fs.readFile(recordFile);
+  };
+  if(fault==='late-final-check'){
+   const unchanged=service.observationUnchanged.bind(service);let once=true;
+   service.observationUnchanged=async(...a)=>{if(once){once=false;await change();}return unchanged(...a);};
+  }else{
+   const operations=service.store.operations.bind(service.store);let once=true;
+   service.store.operations=async()=>{const rows=await operations();if(once){once=false;await change();}return rows;};
+  }
+  if(fault==='isolation-drift'){
+   // Simulated read bundle drift, without modifying real global isolation files.
+   const explains=service.completedOpenExplains.bind(service);
+   service.completedOpenExplains=(b,a,r)=>explains(b,{...a,isolation:{...a.isolation,untrustedField:'changed'}},r);
+  }
+  status=await statusWire(service);
+ }});
+ if(fault==='late-final-check'){assert.equal(status.status,'succeeded',JSON.stringify(status));assert.equal(attempts,2);}
+ else {assert(['conflict','unknown'].includes(status.status),JSON.stringify(status));if(status.status==='conflict')assert.equal(status.data,undefined);assert(attempts<=2);}
+ if(fault==='second-change'){assert.equal(attempts,2);assert.equal(status.error.code,'STATUS_EVIDENCE_CHANGED');}
+ if(fault==='witness-read-failed'){assert(firstCapture);assert.equal(f.service.persistencePoison,undefined);assert.equal(f.service.statusOpenCompletion,undefined);}
+ assert.deepEqual(await fs.readFile(recordFile),record,'status must not republish completion/finishedAt');
+ assert.equal(f.n.requests.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.equal(f.n.builds,0);
 });
