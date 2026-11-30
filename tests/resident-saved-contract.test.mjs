@@ -12,7 +12,7 @@ test('autosave withdraws unshipped tool and retains 38 validation contracts',asy
  const prior=JSON.parse(await readFile('tests/fixtures/resident-pre-saved-0411-contracts.json','utf8'));
  assert.equal(prior.version,'0.41.1');assert.equal(prior.tools.length,38);
  for(const r of prior.tools){
-  const raw=z.toJSONSchema(schemas[r.name],{io:'input'}),schema=r.name==='variable_edit'?beforeStructFieldInput(r.name,raw):raw;
+  const raw=z.toJSONSchema(schemas[r.name],{io:'input'}),schema=['variable_edit','task_call_replace'].includes(r.name)?beforeStructFieldInput(r.name,raw):raw;
   if(r.name==='project_open')schema.properties.sessionMode.description='新推荐流程显式resident：同服务同IDE、默认不保存不关闭；省略或batch保留旧批处理语义。';
   assert.equal(residentHash(schema),r.inputHash,r.name+' input');assert.equal(residentHash(z.toJSONSchema(outputSchemas[r.name])),r.outputHash,r.name+' output');
  }

@@ -105,7 +105,11 @@ export const schemas = {
     oldProgramId:uuid.describe('原调用唯一解析到的根级 PROGRAM 定义 objectId。'),
     expectedOldProgramHash:hash.describe('原 PROGRAM 的 object_read.contentHash。'),
     expectedCallOrder:z.number().int().nonnegative().describe('task_inspect 目标调用的 order，零基。'),
-    expectedCall:z.tuple([z.string().min(1),z.string()]).describe('task_inspect 目标调用的完整 raw 数组，保留原名称、原备注。'),
+    expectedCall:z.tuple([z.string().min(1),z.string()]).meta({
+      description:'task_inspect 目标调用的完整 raw 数组。原程序名非空，原备注可为空。',
+      items:{type:'string'}, prefixItems:[{type:'string',minLength:1},{type:'string'}],
+      additionalItems:undefined // The tuple already fixes the length at two.
+    }),
     programId:uuid.describe('替换后新目标的同一 Application 根级 ST PROGRAM 定义 objectId；不是任务调用节点 GUID。'),
     expectedProgramHash:hash.describe('当前 object_read 读出的目标 PROGRAM contentHash。'),
     expectedTaskVersion:hash.describe('当前 task_inspect 的 configurationVersion，而不是 version。'),

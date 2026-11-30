@@ -7756,10 +7756,12 @@
                 "type": "string"
               }
             ],
-            "items": false,
+            "items": {
+              "type": "string"
+            },
             "minItems": 2,
             "maxItems": 2,
-            "description": "task_inspect 目标调用的完整 raw 数组，保留原名称、原备注。"
+            "description": "task_inspect 目标调用的完整 raw 数组。原程序名非空，原备注可为空。"
           },
           "programId": {
             "type": "string",
