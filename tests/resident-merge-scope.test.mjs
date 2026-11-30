@@ -1,3 +1,5 @@
+import {readFileSync as readPackageBytes} from 'node:fs';
+const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json',import.meta.url),'utf8')).version;
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -9,7 +11,7 @@ test('split candidate restores exact main variable_edit contract, including requ
  assert.deepEqual(z.toJSONSchema(schemas.variable_edit,{io:'input'}),main.inputSchema);
  assert.deepEqual(z.toJSONSchema(outputSchemas.variable_edit),main.outputSchema);
  const s=z.toJSONSchema(schemas.variable_edit,{io:'input'});
- assert.equal(VERSION,'0.42.0');assert.equal(Object.keys(schemas).length,38);
+ assert.equal(VERSION,currentPackageVersion);assert.equal(Object.keys(schemas).length,38);
  assert.ok(s.required.includes('initializer'));assert.ok(!s.properties.action.enum.includes('add-struct-field'));
 });
 test('excluded field-add action is rejected even with otherwise valid legacy edit arguments',()=>{

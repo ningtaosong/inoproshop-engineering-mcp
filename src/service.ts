@@ -1,4 +1,5 @@
 import {placeholderReferenceConflict} from './library-guidance.js';
+import {shutdownImage} from './shutdown-evidence.js';
 import {clearTarget,validateClearResult} from './library-placeholder-clear.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { type Config, type Adapter, type BridgeRequest, ROOT } from './adapter.js';
-import { Store, atomicJson, digest, canonical, alive, codeHash, pathKey, readJson, type Operation, type Session } from './storage.js';
+import { Store, atomicJson, digest, canonical, alive, codeHash, pathKey, readJson, type Operation, type Session, type Registry } from './storage.js';
 import { CONTRACT, VERSION, DomainError, reply, replySchema, schemas, pouDeclarationMatches, declarationMatches,methodDeclarationMatches,propertyHeader,getterDeclarationMatches, searchDataSchema,taskDataSchema,structureDataSchema,deviceDataSchema,libraryDataSchema,variableDataSchema,variableUsagesDataSchema, type Reply } from './contracts.js';
 import {propertyEvidence,propertyCreationEvidence,propertyPreservationEvidence,PROPERTY_NATIVE,ACCESSOR_NATIVE,PROPERTY_COVERAGE_VERSION} from './properties.js';
 import {searchResult,taskResult,nativeInventoryResult,SEARCH_RESULT_VERSION} from './queries.js';
@@ -20,7 +21,8 @@ import {bindDirect,guardDirect} from './direct-project.js';
 import {verifyClosedResident} from './resident-reopen.js';
 import {explicitEarlyOpen} from './resident-early-open.js';
 import {residentHash} from './resident.js';
-import {savedRegistryBinding} from './resident-saved.js';
+import {savedRegistryBinding,residentDisk} from './resident-saved.js';
+import {diagnosticStderr,errorDetails} from './exit-journal.js';
 import {verifyRegistrationPreserved} from './resident-save.js';
 import {reserveProject,guardNewPath,createdSession} from './project-create.js';
 import {taskCallInventoryDifference,taskCreateInventoryView,taskConfigurationVersion,validateTaskPatch,buildApplies,configuredIntervalMs,isTaskAppendCall,validReplacement,TASK_CONFIGURATION_SCHEME,TASK_CREATE_ST_IMPLEMENTATION_TYPE} from './task-config.js';
@@ -45,6 +47,11 @@ const S5B_PROMPT_STAGES:Record<string,readonly ('initial-open'|'reopen')[]> = {
   project_build:['initial-open'], project_save:['initial-open','reopen']
 };
 
+type StatusImage={registry:Registry;operations:Operation[];isolation:Awaited<ReturnType<typeof isolationState>>};
+class StatusObservationChanged extends DomainError {
+  constructor(readonly current:StatusImage){super('conflict','STATUS_EVIDENCE_CHANGED','查询期间登记、操作或隔离证据变化；请重新查询，不使用旧状态派发');}
+}
+
 export class EngineeringService {
   readonly store: Store;
   private queue: Promise<unknown> = Promise.resolve();
@@ -54,6 +61,12 @@ export class EngineeringService {
   private calls=new Set<Promise<Reply>>();
   private ownedOperations=new Set<string>();
   private runningOperations=new Set<string>();
+  // One process-local witness of a completed owned open. Not an admission token,
+  // persisted receipt or shutdown proof; optional capture cannot affect business.
+  private statusOpenCompletion?:{id:string;afterOperation:string;beforeRegistry:string;afterRegistry:string};
+  private shutdownCompleted=new Map<string,{operation:string;image:string}>();
+  private shutdownFailure?:Error;
+  private shutdownLast?:{registry:string;file:string;disk:string};
   constructor(readonly config: Config, readonly adapter: Adapter,private readonly pendingOptions:{probe?:ProcessProbe}={}) { this.store=new Store(config.dataDir); }
   private pending(exclude?:string){return assessPending(this.store,{...this.pendingOptions,owned:this.ownedOperations,running:this.runningOperations,exclude});}
   // Shared observation of the EXISTING pending gate. This does not admit a
@@ -83,6 +96,34 @@ export class EngineeringService {
       const error=new DomainError('conflict','PENDING_UNKNOWN','未派发：未决证据或目标身份无法确认：'+e.message);Object.assign(error,{cause:e});throw error;}
   }
   stopAdmission(){this.admissionClosed=true;}
+  // Only a drained connection with no lease attempt or native ownership can
+  // omit the release assessment. This grants no engineering/release authority
+  // and deliberately does not consult or reinterpret historical operations.
+  shutdownWithoutLease():boolean {
+    return this.admissionClosed && this.calls.size===0 && this.ownedOperations.size===0 &&
+      this.runningOperations.size===0 && !this.persistencePoison && !this.store.hasLeaseAttempt() &&
+      this.adapter.residentOwned?.()===false;
+  }
+  async shutdownRetained() {
+    if(this.adapter.residentOwned?.()!==true)return undefined;
+    if(this.shutdownFailure)throw this.shutdownFailure;
+    const refuse=()=>new DomainError('unknown','SHUTDOWN_OPERATION_UNCONFIRMED','本服务操作或正常退出证据不完整；仅保留原记录和租约，不恢复、不释放');
+    if(!this.admissionClosed||this.calls.size||this.runningOperations.size||this.persistencePoison||!this.ownedOperations.size||
+       this.shutdownCompleted.size!==this.ownedOperations.size||!this.shutdownLast||!this.adapter.assertResidentRelease)throw refuse();
+    await this.adapter.assertResidentRelease();
+    if(canonical(await this.store.registry())!==this.shutdownLast.registry||
+       canonical(await residentDisk(this.shutdownLast.file))!==this.shutdownLast.disk)throw refuse();
+    const operations=[];
+    for(const id of this.ownedOperations){
+      const expected=this.shutdownCompleted.get(id),op=await this.store.operation(id);
+      if(!expected||!op?.resident||op.status!=='succeeded'||canonical(op)!==expected.operation||!op.bridge||
+         await shutdownImage(op.bridge.directory)!==expected.image)throw refuse();
+      operations.push({operationId:id,operationHash:digest(expected.operation),evidenceHash:digest(expected.image)});
+    }
+    const leases=await this.store.retainedLeaseEvidence();
+    return {reason:'Closed owned resident; current completion evidence verified; leases deliberately retained',
+      policy:'resident-retained-shutdown-v1',operations,leases,historicalStatusRead:false,releaseInvoked:false};
+  }
   async drain() {
     // call() may return running while admission/queue and native observation continue.
     for(;;){const admission=this.admission,queue=this.queue;
@@ -110,11 +151,46 @@ export class EngineeringService {
   }
   async status():Promise<Reply> {
     try {
-      return await this.observedStatus(await this.pending());
+      for(let attempt=0;;attempt++) {
+        // Only this observation gets a stable ownership view. Dispatch guards
+        // retain their existing live checks and never retry native work.
+        const running=new Set(this.runningOperations);
+        const state=await assessPending(this.store,{...this.pendingOptions,owned:new Set(this.ownedOperations),running});
+        try{return await this.observedStatus(state);}
+        catch(e){if(attempt===0&&e instanceof StatusObservationChanged&&this.completedOpenExplains(state,e.current,running))continue;throw e;}
+      }
     } catch(e:any) {
       if(e.code==='STATUS_EVIDENCE_CHANGED')return {...reply('conflict','状态读取期间记录已变化；本次快照作废，请重新查询，不据此派发工程请求'),error:{code:e.code,message:e.message}};
       return {...reply('unknown','持久化记录或维护状态无法确认，工程派发已全局冻结',{session:null,pending:[],writeFrozen:true,globalFrozen:true,availability:'global-frozen'}),error:{code:e.code || 'CORRUPT_RECORD',message:e.message}};
     }
+  }
+  private completedOpenExplains(before:Awaited<ReturnType<typeof assessPending>>,after:StatusImage,running:ReadonlySet<string>):boolean {
+    const w=this.statusOpenCompletion;
+    if(!w||this.persistencePoison||before.globalFrozen||!running.has(w.id)||!this.ownedOperations.has(w.id)||
+       canonical(before.isolation)!==canonical(after.isolation))return false;
+    const rows=before.operations.filter(o=>o.operationId===w.id),next=after.operations.filter(o=>o.operationId===w.id);
+    if(rows.length!==1||next.length!==1||canonical(next[0])!==w.afterOperation)return false;
+    if(canonical(rows[0])!==w.afterOperation&&!this.sameOpeningRequest(rows[0],next[0]))return false;
+    // Preserve every other row, its order and unknown fields. No name matching,
+    // broad status-error retry, historical reconcile or terminal rewrite.
+    if(canonical(before.operations.map(o=>o.operationId===w.id?next[0]:o))!==canonical(after.operations))return false;
+    return [w.beforeRegistry,w.afterRegistry].includes(canonical(before.registry))&&canonical(after.registry)===w.afterRegistry;
+  }
+  private sameOpeningRequest(before:Operation,after:Operation):boolean {
+    if(before.status!=='running'||after.status!=='succeeded'||before.tool!=='project_open'||after.resident!==true||
+       Object.hasOwn(before,'finishedAt')||Object.hasOwn(before,'response'))return false;
+    // This service already accepted the exact original request. A read begun
+    // before launch may lack subsequently published process/project evidence;
+    // it must not lose or alter any evidence it DID read. Only object-property
+    // additions are possible; arrays, null, text and types remain exact.
+    for(const key of ['schemaVersion','operationId','requestId','tool','args','fingerprint','ownerPid','ownerIdentity','startedAt','registryVersion'] as const)
+      if(canonical(before[key])!==canonical(after[key]))return false;
+    const extendsImage=(a:unknown,b:unknown):boolean=>{
+      if(canonical(a)===canonical(b))return true;
+      if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)||Array.isArray(b))return false;
+      return Object.entries(a).every(([key,value])=>Object.hasOwn(b,key)&&extendsImage(value,(b as Record<string,unknown>)[key]));
+    };
+    return extendsImage({...before,status:'succeeded'},after);
   }
   private async observedProject(state:Awaited<ReturnType<typeof assessPending>>,s:Session) {
     if(this.persistencePoison||state.globalFrozen)return {availability:'global-frozen',writeFrozen:true};
@@ -143,8 +219,9 @@ export class EngineeringService {
   }
   private async observationUnchanged(state:Awaited<ReturnType<typeof assessPending>>) {
     await maintenanceGuard();
-    if(canonical(await this.store.registry())!==canonical(state.registry)||canonical(await this.store.operations())!==canonical(state.operations)||canonical(await isolationState(this.store))!==canonical(state.isolation))
-      throw new DomainError('conflict','STATUS_EVIDENCE_CHANGED','查询期间登记、操作或隔离证据变化；请重新查询，不使用旧状态派发');
+    const current:StatusImage={registry:await this.store.registry(),operations:await this.store.operations(),isolation:await isolationState(this.store)};
+    if(canonical(current.registry)!==canonical(state.registry)||canonical(current.operations)!==canonical(state.operations)||canonical(current.isolation)!==canonical(state.isolation))
+      throw new StatusObservationChanged(current);
   }
   private async observedStatus(state:Awaited<ReturnType<typeof assessPending>>,observations?:Map<string,Awaited<ReturnType<EngineeringService['observedProject']>>>):Promise<Reply> {
       const {registry,isolation}=state;
@@ -372,6 +449,11 @@ export class EngineeringService {
     // Reobserving identical terminal evidence is not a new completion.
     if(op.status===result.status&&op.finishedAt&&canonical(op.response)===canonical(response))return;
 
+    let statusOpenBefore:Registry|undefined,statusOpenAfter:Registry|undefined;
+    if(op.tool==='project_open'&&op.resident&&op.status==='running'&&result.status==='succeeded'&&this.ownedOperations.has(op.operationId)) {
+      try{statusOpenBefore=await this.store.registry();}
+      catch(cause){diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
+    }
     const switching=['project_create','project_open','project_open_copy','project_activate'].includes(op.tool);
     if(op.tool==='project_create'&&result.status==='succeeded') {
       op.project=await createdSession(this.store,op,result);
@@ -400,6 +482,17 @@ export class EngineeringService {
         if(session.lastBuild && !applicable)delete session.lastBuild;
         session.buildApplicable=applicable;session.lastStateOperationId=op.operationId;
         const committed=await this.store.activate(session,op);
+        // Reconstruct only the already-verified activate transition; arbitrary
+        // concurrent registry changes cannot become a trusted completion image.
+        if(statusOpenBefore)try {
+          const r=structuredClone(statusOpenBefore);
+          if(r.revision===op.activation.revision&&r.activeProjectId===op.activation.previousActiveProjectId&&r.lastTransitionOperationId!==op.operationId){
+            const i=r.projects.findIndex(p=>p.projectId===committed.projectId);
+            if(i<0)r.projects.push(committed);else r.projects[i]=committed;
+            if(committed.editMode==='direct')r.version=2;
+            r.activeProjectId=committed.projectId;r.revision++;r.lastTransitionOperationId=op.operationId;statusOpenAfter=r;
+          }
+        }catch(cause){statusOpenBefore=undefined;diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
         result={...result,data:{...result.data,projectPath:committed.workingPath,editMode:committed.editMode||'copy',session:committed,
           reused:op.tool==='project_activate'||(await this.store.operations()).some(o=>o.operationId!==op.operationId&&o.status==='succeeded'&&o.project?.projectId===committed.projectId)}};
       }
@@ -430,6 +523,10 @@ export class EngineeringService {
     op.status=result.status; op.finishedAt=new Date().toISOString();
     op.response={...result,operationId:op.operationId,requestId:op.requestId};
     await this.store.saveOp(op);
+    if(statusOpenBefore&&statusOpenAfter&&op.status==='succeeded')try {
+      this.statusOpenCompletion={id:op.operationId,afterOperation:canonical(op),
+        beforeRegistry:canonical(statusOpenBefore),afterRegistry:canonical(statusOpenAfter)};
+    }catch(cause){diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
     // 失败的新目标只释放自己的临时源锁；不释放服务锁或已登记工程的锁。unknown 原锁保留。
     if(!op.resident && switching && !['succeeded','unknown'].includes(result.status) && op.project &&
       !(await this.store.registry()).projects.some(s=>pathKey(s.sourcePath)===pathKey(op.project!.sourcePath)))
@@ -437,6 +534,25 @@ export class EngineeringService {
     if(op.tool==='project_create'&&op.creation&&!['succeeded','unknown'].includes(result.status)&&
       !(await this.store.registry()).projects.some(s=>pathKey(s.workingPath)===pathKey(op.creation!.projectPath)))
       await this.store.releaseSource(op.creation.projectPath);
+    if(op.resident&&op.status==='succeeded'&&this.ownedOperations.has(op.operationId)&&op.bridge){
+      // This cache is only an EOF optimization. Business verification and the
+      // original result have already committed; cache failure must not alter
+      // that result, poison admission, or repeat a native action/save.
+      try {
+        const image=await shutdownImage(op.bridge.directory),registry=await this.store.registry();
+        const current=registry.projects.find(s=>s.projectId===registry.activeProjectId);
+        if(!current||current.sessionMode!=='resident')throw Error('No active resident registry for shutdown evidence');
+        const disk=canonical(await residentDisk(current.workingPath));
+        this.shutdownCompleted.set(op.operationId,{operation:canonical(op),image});
+        this.shutdownLast={registry:canonical(registry),file:current.workingPath,disk};
+      }catch(cause){
+        if(!this.shutdownFailure){
+          this.shutdownFailure=Object.assign(new Error('Shutdown evidence cache failed after completed operation',{cause}),
+            {code:'SHUTDOWN_CACHE_UNCONFIRMED',operationId:op.operationId});
+          diagnosticStderr({kind:'shutdown-cache-failed',operationId:op.operationId,error:errorDetails(this.shutdownFailure),original:errorDetails(cause)});
+        }
+      }
+    }
   }
   private async bridge(op:Operation,command:string,session:Session,args:any):Promise<Reply> {
     await maintenanceGuard();await assertNotIsolated(this.store,session.projectId,[session.sourcePath,session.workingPath]);

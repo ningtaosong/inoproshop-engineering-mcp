@@ -1,3 +1,5 @@
+import {readFileSync as readPackageBytes} from 'node:fs';
+const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json',import.meta.url),'utf8')).version;
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -13,7 +15,7 @@ test('autosave withdraws unshipped tool and retains 38 validation contracts',asy
   if(r.name==='project_open')schema.properties.sessionMode.description='新推荐流程显式resident：同服务同IDE、默认不保存不关闭；省略或batch保留旧批处理语义。';
   assert.equal(residentHash(schema),r.inputHash,r.name+' input');assert.equal(residentHash(z.toJSONSchema(outputSchemas[r.name])),r.outputHash,r.name+' output');
  }
- assert.equal(VERSION,'0.42.0');assert.equal(Object.keys(schemas).length,38);assert.equal(Object.keys(outputSchemas).length,38);
+ assert.equal(VERSION,currentPackageVersion);assert.equal(Object.keys(schemas).length,38);assert.equal(Object.keys(outputSchemas).length,38);
  assert.equal(schemas.project_accept_saved_version,undefined);
 });
 test('autosave instructions describe all-project save, no-op and stopped boundaries',async()=>{

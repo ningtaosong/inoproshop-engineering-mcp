@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.42.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode及未决状态；纯源码问答不用工程工具。fixture-test-only不是真实IDE；查询遵守范围/分页/覆盖，描述版本非现场固件。
+InoProShop MCP 0.42.3候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode及未决状态；纯源码问答不用工程工具。fixture-test-only不是真实IDE；查询遵守范围/分页/覆盖，描述版本非现场固件。
 
 ## 连续操作优先规则
 
@@ -60,7 +60,7 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
   已登记的旧副本路径可直接同路径复用其身份，保留原来源记录；用户指定原来源路径时则直接操作来源文件，不覆盖或删除旧副本。旧 project_open_copy 只在用户明确要求独立副本时使用，仍保留创建/复用副本的原语义。
   同一数据目录仅一个活动项；project_activate 激活已确认的实际文件并保持其模式，不能用旧 projectId 暗中替换用户这次指定的路径。打开成功后使用实际 session 身份，不跨工程沿用哈希、快照或编译结果。
   新工程须已保存且不被外部 IDE 占用。存在外部占用标记、未保存内容或版本/路径冲突时停止，不强行关闭 IDE、删标记、重新登记来接受外部变化或自动接管。后台检查点是故障证据，不是另一份交付工程，不自动回滚原文件。
-  启动与project_list不打开IDE。writeFrozen仅指当前工程，globalFrozen才全局停止。已退出且归属明确的历史unknown只阻止同工程及别名；指定独立工程可直接打开，不查询或reconcile历史。running查本轮原操作；本任务新unknown或冲突即停止，不换工程续跑，不换数据目录。
+  启动与project_list不打开IDE。按本次工具顶层status及当前目标可用性判断；succeeded中的历史pending unknown不单独构成拒绝，不查询、reconcile或恢复历史。writeFrozen仅指当前工程，globalFrozen才全局停止。已退出且归属明确的历史unknown只阻止同工程及别名。目标available且explicitOpenRequired时，可按授权project_open一次，仍须完整准入。running查本轮原操作；本任务新unknown、conflict、冻结、占用或缺证即停止，不换工程或数据目录续跑。
   目标打开失败保留原活动项；重复请求返回原结果，须另查当前会话确认活动项，不能用历史成功推断现在仍活动。
 - 解释程序时，先读取被解释程序及实际调用的功能块声明/实现，按“程序 → 实例类型 → 调用参数来源 → 输出去向”说明，引用名称和必要源码。
   按开头“解释语义”核对各个时点和证据范围，不凭源码之外的信息断言运行效果。
