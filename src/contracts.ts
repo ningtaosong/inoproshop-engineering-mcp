@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {singleIdentifier} from './st-lex.js';
 
 export const CONTRACT = '1.0.0';
-export const VERSION = '0.42.3';
+export const VERSION = '0.43.0';
 // Creation whitelist only. Read metadata below deliberately retains string return types.
 export const FUNCTION_RETURN_TYPES = ['DINT','BOOL','INT','REAL','TIME'] as const;
 export const stateSchema = z.enum(['running','succeeded','failed','conflict','unsupported','unknown']);
@@ -167,13 +167,15 @@ export const schemas = {
     .refine(a=>['property_get','property_set'].includes(a.objectType??'')?[a.fbId,a.expectedPropertyHash,a.expectedAccessorVersion,a.expectedSnapshot,a.expectedDiskHash,a.implementation].every(x=>x!==undefined):[a.fbId,a.expectedPropertyHash,a.expectedAccessorVersion,a.expectedSnapshot,a.expectedDiskHash].every(x=>x===undefined),'Get/Set修改须绑定FB、Property声明、访问器结构、工程和磁盘版本；其他类型不接收访问器专用参数'),
   project_build: z.object({ ...request, ...target, expectedResidentVersion:hash.optional() }).strict(),
   variable_edit:z.object({...request,projectId:uuid,targetKind:z.literal('application').default('application'),applicationId:uuid,
-    objectId:uuid,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:z.enum(['add','set-initializer','set-member-initializer','set-type','add-member-initializer','add-initializer']),
-    name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/),type:z.enum(['BOOL','DINT','TIME']).optional(),initializer:z.string().min(1).max(80),
+    objectId:uuid,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:z.enum(['add','set-initializer','set-member-initializer','set-type','add-member-initializer','add-initializer','add-struct-field']),
+    name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/),type:z.enum(['BOOL','DINT','TIME']).optional(),initializer:z.string().min(1).max(80).optional(),expectedResidentVersion:hash.optional(),
     section:z.enum(['VAR_INPUT','VAR_OUTPUT']).optional(),
     expectedOldInitializer:z.string().max(80).optional(),expectedOldType:z.enum(['BOOL','DINT','TIME']).optional(),
     memberName:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/).optional(),
     typeObjectId:uuid.optional(),expectedTypeHash:hash.optional()}).strict()
-    .refine(a=>a.action==='add'?a.type!==undefined&&a.expectedOldInitializer===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
+    .refine(a=>a.action==='add-struct-field'?a.initializer===undefined&&a.expectedResidentVersion!==undefined:a.initializer!==undefined&&a.expectedResidentVersion===undefined,'新增结构体字段仅用于resident，且无初值；旧动作保持原参数')
+    .refine(a=>a.action==='add-struct-field'?a.type!==undefined&&[a.section,a.expectedOldInitializer,a.expectedOldType,a.memberName,a.typeObjectId,a.expectedTypeHash].every(x=>x===undefined):
+      a.action==='add'?a.type!==undefined&&a.expectedOldInitializer===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
       a.action==='set-initializer'?a.type===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined&&(!a.section||a.expectedOldInitializer!==undefined):
       a.action==='add-initializer'?a.type===undefined&&a.expectedOldType===undefined&&a.expectedOldInitializer===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
       a.action==='set-type'?a.type!==undefined&&a.expectedOldType!==undefined&&a.expectedOldInitializer!==undefined&&a.section===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:

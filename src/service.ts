@@ -502,7 +502,7 @@ export class EngineeringService {
       const r=await this.store.registry();const s=r.projects.find(p=>p.projectId===op.project!.projectId);
       if(!s)throw new DomainError('unknown','PROJECT_RECORD_MISSING','无法提交原工程结果');
       if(s.lastStateOperationId!==op.operationId) {
-        if(op.resident&&op.tool==='code_apply_change'){
+        if(op.resident&&(op.tool==='code_apply_change'||op.tool==='variable_edit'&&op.args.action==='add-struct-field')){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
           await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -517,7 +517,7 @@ export class EngineeringService {
         if(result.data?.taskConfigurationVersion)s.taskConfigurationVersion=result.data.taskConfigurationVersion as string;
         s.buildApplicable=op.resident?residentBuildApplies(s,result.data):buildApplies(s,s);
         s.lastStateOperationId=op.operationId;await this.store.saveSession(s);
-        if(op.resident&&op.tool==='code_apply_change'&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
+        if(op.resident&&(op.tool==='code_apply_change'||op.tool==='variable_edit'&&op.args.action==='add-struct-field')&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
       }
     }
     op.status=result.status; op.finishedAt=new Date().toISOString();
@@ -582,7 +582,7 @@ export class EngineeringService {
     await this.guardPending(op.tool,op.args,op.operationId,s);
     op.resident=true;op.bridge={directory:this.store.file('ipc/'+op.operationId)};
     op.dispatchFiles=await targetFiles([s.workingPath]);await this.store.saveOp(op);
-    const binding=command==='change'?await savedRegistryBinding(this.store,s):undefined;
+    const binding=['change','add_struct_field'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
     const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.store.saveOp(op);});
@@ -1013,7 +1013,7 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','当前常驻工程只支持定位、读取、限定实现区修改后保存及内存编译；不切换或回落旧路径');
+    if(residentActive&&!(op.tool==='variable_edit'&&a.action==='add-struct-field')&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','当前常驻工程只支持定位、读取、限定实现区修改后保存及内存编译；不切换或回落旧路径');
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);
@@ -1100,8 +1100,9 @@ export class EngineeringService {
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
     op.project={...s};await this.store.saveOp(op);
     if(s.sessionMode==='resident'){
-      const command=({object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
+      const command=op.tool==='variable_edit'&&a.action==='add-struct-field'?'add_struct_field':({object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
+      if(command==='add_struct_field'&&(a.expectedResidentVersion!==s.residentVersion||a.expectedSnapshot!==s.snapshot||a.expectedDiskHash!==s.diskHash))throw new DomainError('conflict','STRUCT_VERSION_CHANGED','结构体修改需当前读取的工程、磁盘和内存版本');
       if(command==='build'&&(!a.expectedResidentVersion||a.expectedResidentVersion!==s.residentVersion))throw new DomainError('conflict','RESIDENT_BUILD_VERSION_REQUIRED','编译需当前读取的residentVersion，版本变化先重新读取');
       return this.bridge(op,command,s,a);
     }

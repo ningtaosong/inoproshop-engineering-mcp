@@ -1,5 +1,7 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
+当前功能分支另提供[resident普通STRUCT新增字段](resident-struct-field-add.md)：`add-struct-field` 新增一个无初值字段，严格读回后自动保存且保持打开。下述旧动作继续仅限batch，语义不变；本子项不表示整个S4b完成。
+
 已合并的0.38.0候选扩展 add-initializer：显式 section=VAR_INPUT／VAR_OUTPUT 时，仅给普通原生 ST FUNCTION_BLOCK 的唯一完整无修饰声明区补写已有 BOOL／DINT／TIME 单变量的缺失初值。原文及受支持 Method／Property／Get／Set 子树保全；缺证拒绝。旧动作及省略 section 的范围不变。见[设计与原失败](fb-interface-initializer-add.md)及[整合0.37.2后的独立复验](fb-interface-initializer-recheck-0380.md)。限定工程闭环通过；[合并、固定入口与连接](fb-interface-initializer-0380-merge.md)分别核对，不代表S4b全部完成。
 ## S4b 第三子阶段：基础类型与显式初值同步修改（0.26.0 已合并）
 

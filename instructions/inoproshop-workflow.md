@@ -1,10 +1,10 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.42.3候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode及未决状态；纯源码问答不用工程工具。fixture-test-only不是真实IDE；查询遵守范围/分页/覆盖，描述版本非现场固件。
+InoProShop MCP 0.43.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
-默认project_open(sessionMode="resident")打开指定文件，自有IDE保持打开。object_list/read定位Application根无子对象的普通ST POU；code_apply_change只改实现，保留声明。expectedHash=当前contentHash、expectedResidentVersion=当前residentVersion；同版续页，excluded为未覆盖。内部ID由你处理。running只查本轮原操作，succeeded后再发下一工程请求。
+默认project_open(sessionMode="resident")打开指定文件，自有IDE保持打开。object_list/read定位Application根无子对象的普通ST POU或限定STRUCT；code_apply_change只改POU实现，保留声明。expectedHash=当前contentHash、expectedResidentVersion=当前residentVersion；同版续页，excluded为未覆盖。内部ID由你处理。running只查本轮原操作，succeeded后再发下一工程请求。 variable_edit(action="add-struct-field")仅向完整非空根普通STRUCT新增单个无初值BOOL/DINT/TIME字段；已有字段也限这三类，name/type必填，initializer禁传。另绑定当前expectedSnapshot/expectedDiskHash；重复名、特殊声明、嵌套、数组或解析缺口拒绝。按可信边界插入，读回后自动保存并保持打开。
 
 每次实际修改经严格读回后自动保存原路径，保存核实通过才成功，保持工程打开。保存提交当前工程全部未保存内容，不限目标对象。只读/相同内容不保存；不另要逐次保存确认。旧版本/编译失效，下次读取使用新版本；保存不明、外部磁盘变化或unknown立即停止，不重存、回滚或恢复旧请求。未提供手动接纳版本工具。
 
@@ -28,7 +28,7 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
 普通 ST FUNCTION_BLOCK 已有且唯一的 VAR_INPUT 或 VAR_OUTPUT 声明块，也可对普通 BOOL／DINT／TIME 单变量使用 variable_edit 的 add 或 set-initializer；必须显式给出 section。新增前核对同一 FB 其他声明区及直接 Method／Property 名称，不凭同名或旧偏移推断目标区。缺失、重复、联合、特殊或解析不全时停止。输入初值在实例初始化时生效；调用显式传参会为该次调用赋值，不能把源码初值当作该调用或运行时实测值。省略 section 时继续使用旧 VAR／VAR_GLOBAL 范围；两种聚合成员动作均不接收 section。
 
 
-用户明确要求修改根 GVL 单变量的已有具名聚合直接成员时，先用 variable_inspect 定位父变量和成员，再独立读取 GVL 与同 Application 根的结构体 DUT 原文和哈希。仅在类型名及字段唯一、成员显式值为已支持字面量、当前工程和磁盘版本一致时，用 variable_edit 的 set-member-initializer，分别传父变量 name、memberName、typeObjectId、expectedTypeHash 及原值。服务会在队列内重读父变量、完整类型和当前成员位置；类型、成员、归属或原值有歧义便停止。明确补写尚未显式初始化的直接字段时，改用 add-member-initializer，不传 expectedOldInitializer；字段须在同一根结构体 DUT 已存在且唯一，类型为 BOOL/DINT/TIME，父聚合必须完整、非空且无嵌套或数组。服务完整解析确认目标缺失，仅在原文闭括号前插入逗号和新成员，保留其余字节；已存在便拒绝，不自动覆盖。两种动作均不创建 DUT 字段、无聚合时不自动建立，不把源码初值说成运行值；旧成员分页零结果不能证明目标缺失。其余编译、保存重开和目标读回沿用上段流程。
+batch聚合成员：先variable_inspect定位，再object_read读取精确GVL及同Application根结构体DUT全文/哈希；服务队列内重读并核对唯一类型/字段、对象归属、原值、工程和磁盘版本。set-member-initializer只改已有显式字面值，传expectedOldInitializer；add-member-initializer不传旧值，只向完整非空具名聚合补写缺失的直接BOOL/DINT/TIME字段。两者均传父变量name、memberName、typeObjectId、expectedTypeHash及版本。拒绝歧义、已有成员新增、嵌套、数组或特殊声明；新增只在闭括号前插入，保留其余原文，不创建DUT字段或整个聚合。分页零结果不证明缺失，源码初值不代表运行值。编译、保存重开及读回沿用batch流程。
 
 ## S5b 已有占位符的应用级显式解析
 

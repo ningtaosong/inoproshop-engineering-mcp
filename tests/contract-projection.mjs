@@ -1,3 +1,3 @@
 import {withoutResidentExtension} from './contract-compatibility.mjs';
-// Compatibility view for pre-resident releases; variable_edit now matches main 0.38 exactly.
+// Historical view only; current STRUCT action and its conditions have separate tests.
 export function beforeStructFieldInput(_name,input){return withoutResidentExtension(structuredClone(input));}
