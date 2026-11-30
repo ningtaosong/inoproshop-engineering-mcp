@@ -57,4 +57,3 @@ export function applyStructInsertion(raw:string,planned:string,guard:any){
   if(normalize(result)!==planned)throw new Error('Raw field insertion did not preserve original text');
   return result;
 }
-
