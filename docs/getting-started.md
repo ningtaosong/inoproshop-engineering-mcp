@@ -26,10 +26,10 @@
 4. CLI 最终合成配置中 credentials、authorization、deepseek-account 必须启用，模型保持原账号配置；只启用一个目标 MCP 条目。Desktop 已登录不等于 headless 自动可用，不把凭证写入模板。
 5. 从连接／会话记录确认实际版本和完整工具清单，再按需要进行一次只读查询。不要让模型凭记忆列举工具；启动成功或退出码 0 单独不算接通。
 
-本机固定入口的目录格式和实际登记目录如下。合并提交前 12 位取自本次部署记录，使用前核对日常配置中的实际路径。
+本机日常 DSH 配置中的实际固定入口与登记目录如下。新日常连接的握手和工具接收仍待验证。
 
 ~~~text
-D:\InoPro-Fixed\0.43.0-<合并提交前12位>\dist\server.js
+D:\InoPro-Fixed\0.43.0-cda58ba8b8ab\dist\server.js
 D:\InoPro\.local\dsh-phase4-repair-20261028-A1
 ~~~
 
