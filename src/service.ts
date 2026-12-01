@@ -210,11 +210,12 @@ export class EngineeringService {
       // No request, lease or receipt is created. A later explicit project_open
       // must independently repeat this real proof against the then-current bytes.
       const proof=await verifyClosedResident(this.store,s,'status-observation',this.pendingOptions.probe);
-      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
+      const exitedReadOnly='basis' in proof;
+      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:exitedReadOnly?proof.basis:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
         explicitOpenRequired:true,nextAction:'project_open',sessionMode:'resident',projectPath:s.workingPath,
         priorSessionId:proof.priorSessionId,priorLaunchId:proof.priorLaunchId,anchorOperationId:proof.anchorOperationId,
         diskHash:proof.diskHash,fileIdentity:proof.fileIdentity,proofHash:residentHash(proof),
-        semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
+        semantics:exitedReadOnly?proof.semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
     } catch(e:any) {
       return {availability:'unresolved',writeFrozen:true,residentObservation:{state:'unconfirmed',channelOwnedByThisService:false,memoryHealthVerified:false,
         error:{code:e.code??'RESIDENT_RECONNECT_UNSUPPORTED',message:e.message??String(e)}}};
@@ -1066,7 +1067,7 @@ export class EngineeringService {
         }
       }
       if(session.sessionMode==='resident'&&!this.adapter.residentOwned?.()){
-        if(op.tool!=='project_open'||a.sessionMode!=='resident')throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','仅明确重新打开已正常关闭的原文件；不接管或恢复内存');
+        if(op.tool!=='project_open'||a.sessionMode!=='resident')throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','仅允许明确请求从已核实的保存文件新开常驻会话');
         const proof=await verifyClosedResident(this.store,session,op.operationId,this.pendingOptions.probe);
         const directory=this.store.file('ipc/'+op.operationId);await fs.mkdir(directory,{recursive:true});
         const nextSessionId=randomUUID();await fs.writeFile(path.join(directory,'resident-reopen-precheck.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,newSessionId:nextSessionId,...proof},null,2),{flag:'wx'});

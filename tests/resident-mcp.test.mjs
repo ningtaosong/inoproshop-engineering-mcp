@@ -6,7 +6,7 @@ import {ResidentChannel,residentDependencies as deps,residentHash as hash,reside
 import {SAVE_POLICY,saveReady} from '../dist/resident-save.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
-import {verifyClosedResident,closedApplicationBinding} from '../dist/resident-reopen.js';
+import {verifyClosedResident,verifyHistoricalClosedResident,sameClosedResidentProof,closedApplicationBinding} from '../dist/resident-reopen.js';
 import {EngineeringService} from '../dist/service.js';import {digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {schemas,outputSchemas,VERSION} from '../dist/contracts.js';
 import {waitForOperation} from './operation-wait.mjs';
 import {statusWire} from './status-wire-helper.mjs';
@@ -16,7 +16,7 @@ test('archived native declaration and ST pair is a supported root PROGRAM',async
  const archive=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
  for(const {dependencies:s} of archive.snapshots){const id='76817b8e-cf3d-4b51-82a0-fb6e8bc7c778',raw=structuredClone(s),r=residentObject(s,id,s.applications[0]);assert.equal(r.objectId,id);assert.equal(r.implementation,s.nodes[id].implementation);assert.deepEqual(r.embeddedObjectTypes,s.nodes[id].embeddedObjectTypes);assert.deepEqual(s,raw);}
 });
-async function fixture(t,{omitApplication=false,onOpening}={}){
+async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'InoPro resident ')),file=path.join(root,'case.project');await fs.writeFile(file,'fixed project');
  const identity={version:1,platform:process.platform,host:os.hostname().toLowerCase(),pid:12345,startId:'987654321'};
  const n={state:state(file),writes:0,saves:0,builds:0,requests:[],launches:0,fault:null,child:null,loops:[],running:true};
@@ -104,6 +104,20 @@ async function fixture(t,{omitApplication=false,onOpening}={}){
     if(req.command==='list'){const {declaration,implementation,...o}=residentObject(n.state,OBJ,APP);Object.assign(data,{objects:[o],total:1,complete:true,nextOffset:null,excluded:[{objectId:APP,path:['Application'],reason:'not a root POU'}]});}
     if(n.fault==='wrong-path')data.path=['wrong'];if(n.fault==='saved')data.saved=true;if(n.fault==='list-row')data.objects=[];if(n.fault==='embedded-mismatch')data.embeddedObjectTypes=[ST];
     data.residentEvidence={launchId:intent.launchId,sequence:req.sequence,processIdentity:{pid:identity.pid,startId:identity.startId},requestHash:hash(req),requestCompleted:true,ideExitRequested:false};
+    if(readReceipts){
+     const entered={launchId:intent.launchId,requestHash:hash(req),processIdentity:data.residentEvidence.processIdentity};
+     await put('request-entered.json',entered);
+     const row={...entered,scheme:'resident-public-ownership-v1',ordinal:1,operationId:req.operationId,requestId:req.requestId,sequence:req.sequence,projectPath:req.projectPath,
+      projectHandle:0,raw:{returned:before.openedProjects['0'],primary:before.openedProjects['0'],all:Object.values(before.openedProjects),readErrors:[]},
+      scriptHash:intent.scriptHash,coreHash:intent.coreHash,nativeValidation:{passed:true,error:null},attempts:{open:1,read:req.sequence,replace:n.writes,build:n.builds}};
+     await put('ownership-0001.json',row);data.residentEvidence.ownershipRecords=[{name:'ownership-0001.json',sha256:hash(row)}];
+     if(n.fault==='readonly-conflict'){
+      status='conflict';const firstError={dispatched:false,phase:'snapshot-returned',type:'Rejection',message:'Object listing version changed; restart first page'};
+      for(const key of Object.keys(data))if(key!=='residentEvidence')delete data[key];
+      Object.assign(data,{saved:false,reopened:false,closed:false,saveCalls:0,saveOutcome:'not-attempted',recoverableRejection:true,secondaryErrors:[],firstError});
+      await put('first-error.json',firstError);
+     }
+    }
     const result={contractVersion:'1.0.0',operationId:req.operationId,requestId:req.requestId,status,summary:'fixture-only',data};await put('result.json',result);
     if(n.fault==='missing-completion')return;
     await put('completed.json',{launchId:intent.launchId,sequence:req.sequence,processIdentity:data.residentEvidence.processIdentity,requestHash:hash(req),resultHash:hash(result)});
@@ -236,6 +250,60 @@ test('closed resident proof accepts original legal initial open with inferred un
  const p=await verifyClosedResident(f.service.store,s,'new-explicit',async()=>({state:'exited'}));
  assert.equal(p.priorSessionId,s.sessionId);assert.equal(p.operationIds.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(Object.hasOwn(original.args,'applicationId'),false);
 });
+
+// The old service and native process are simulated; all request/ledger verification uses production paths.
+for(const fault of ['none','partial-publish','extra-request','missing-request','queue-mismatch','foreign-owner','foreign-probe-domain','explicit-null-exit','process-error','unrecorded-save','missing-entered','missing-first-error','missing-owner-row','wrong-snapshot','prior-write','live-service','live-ide','unconfirmed','disk-change','nonzero','signal','unknown','running']){
+ test('fresh disk open after exited read-only session without exit receipt: '+fault,async t=>{
+  const f=await fixture(t,{omitApplication:true,readReceipts:true});
+  if(fault==='prior-write')await f.change(await f.read(),'old-write');
+  f.n.fault='readonly-conflict';
+  const listed=await f.call('object_list',{...f.target,limit:1,expectedResidentVersion:'e'.repeat(64)});
+  assert.equal(listed.status,'conflict',JSON.stringify(listed));
+  f.n.running=false;f.n.child.emit('exit',0,null);await f.channel.observe();await f.service.store.release();
+  const dir=f.n.intent.directory,req=f.n.requests.at(-1),ipc=req.directory,exitFile=path.join(dir,'process-exit.json');
+  await fs.unlink(exitFile);
+  if(fault==='partial-publish')await fs.writeFile(path.join(dir,'request-3.json.publishing'),'{}');
+  if(fault==='extra-request')await fs.copyFile(path.join(dir,'request-2.json'),path.join(dir,'request-3.json'));
+  if(fault==='missing-request')await fs.unlink(path.join(dir,'request-2.json'));
+  if(fault==='queue-mismatch')await fs.writeFile(path.join(dir,'request-2.json'),JSON.stringify({...req,command:'change'}));
+  if(fault==='foreign-owner'){const op=await f.service.store.operation(req.operationId);op.ownerIdentity.startId='23';await f.service.store.saveOp(op);}
+  if(fault==='explicit-null-exit')await fs.writeFile(exitFile,'null');
+  if(fault==='process-error')await fs.writeFile(path.join(dir,'process-error.json'),'{}');
+  if(fault==='unrecorded-save')await fs.writeFile(path.join(ipc,'save-call.json'),'null');
+  if(fault==='missing-entered')await fs.unlink(path.join(ipc,'request-entered.json'));
+  if(fault==='missing-first-error')await fs.unlink(path.join(ipc,'first-error.json'));
+  if(fault==='missing-owner-row')await fs.unlink(path.join(ipc,'ownership-0001.json'));
+  if(fault==='wrong-snapshot'){const b=await readJson(path.join(ipc,'before.json'));b.diskHash='0'.repeat(64);await fs.writeFile(path.join(ipc,'before.json'),JSON.stringify(b));}
+  const op=await f.service.store.operation(req.operationId),start=await readJson(path.join(dir,'process-start.json'));
+  if(fault==='unknown'||fault==='running'){op.status=fault;await f.service.store.saveOp(op);}
+  if(fault==='disk-change')await fs.appendFile(f.file,'external change');
+  if(fault==='nonzero'||fault==='signal')await fs.writeFile(exitFile,JSON.stringify({launchId:req.launchId,processIdentity:start.processIdentity,pid:start.processIdentity.pid,code:fault==='nonzero'?2:null,signal:fault==='signal'?'SIGTERM':null,lastSequence:2,at:new Date().toISOString()}));
+  const probe=async pid=>{
+   if(fault==='foreign-probe-domain')return {state:'running',identity:{version:1,platform:process.platform,host:'different-machine',pid,startId:'7'}};
+   if(fault==='live-service'&&pid===op.ownerPid)return {state:'running',identity:op.ownerIdentity};
+   if(fault==='live-ide'&&pid===start.processIdentity.pid)return {state:'running',identity:start.processIdentity};
+   if(fault==='unconfirmed')return {state:'unconfirmed',reason:'fixture'};
+   return {state:'exited'};
+  };
+  const s=await f.service.store.session();
+  if(fault!=='none'){await assert.rejects(verifyClosedResident(f.service.store,s,'next-open',probe));return;}
+  const proof=await verifyClosedResident(f.service.store,s,'next-open',probe);
+  assert.equal(proof.basis,'exited-read-only-session');assert.equal(proof.exit,null);assert.equal(proof.operationIds.length,2);
+  const recorded={fileIdentity:proof.fileIdentity,diskHash:proof.diskHash};
+  await assert.rejects(verifyHistoricalClosedResident(f.service.store,s,'later',recorded,probe,readJson));
+  const historical=await verifyHistoricalClosedResident(f.service.store,s,'later',recorded,probe,readJson,true);
+  assert.ok(sameClosedResidentProof(proof,historical));assert.equal(sameClosedResidentProof({...proof,lastRequestFinishedAt:'changed'},historical),false);
+  let requests=0;const next=new EngineeringService(f.config,{residentOwned:()=>false,executeResident:async req=>{requests++;assert.equal(req.command,'inspect');throw Error('test stop at new native dispatch');}},{probe});
+  try{
+   const observed=await next.call('session_status',{});assert.equal(observed.data.session.residentObservation.state,'exited-read-only-session');assert.equal(requests,0);
+   const response=await waitForOperation(next.call.bind(next),await next.call('project_open',{sessionMode:'resident',projectPath:f.file,requestId:'fresh-disk-open'}));
+   const fresh=await next.store.operation(response.operationId);
+   assert.equal(requests,1);assert.notEqual(fresh.project.sessionId,s.sessionId);
+   assert.equal((await readJson(path.join(fresh.bridge.directory,'resident-reopen-precheck.json'))).exit,null);
+   assert.equal(await readJson(exitFile),undefined);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+  }finally{await next.store.release();}
+ });
+}
 
 // Production query + production closed-session proof; the IDE is a synthetic
 // producer in fixture(), never a real process or a copy of a historical ledger.
