@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -186,7 +187,10 @@ async function localEntries(store:Store):Promise<Entry[]> {
 }
 export async function isolationState(store:Store) {
   const own=await localEntries(store);
-  const names=await fs.readdir(isolationDirectory).catch((e:any)=>{if(e.code==='ENOENT')return [];throw e;});
+  const anchorNames=()=>fs.readdir(isolationDirectory).catch((e:any)=>{if(e.code==='ENOENT')return [];throw e;});
+  const names=await anchorNames();
+  const anchors=new Map<string,unknown>();
+  const directories=new Map<string,Entry[]>([[store.root,own]]);
   const all:Entry[]=[];const seen=new Set<string>();
   for(const name of names) {
     if(!name.endsWith('.json'))problem('ISOLATION_INCOMPLETE','隔离全局登记中存在未确认文件');
@@ -194,15 +198,32 @@ export async function isolationState(store:Store) {
     if(!a || a.state!=='committed' || typeof a.dataDir!=='string' || !path.isAbsolute(a.dataDir) ||
       typeof a.planId!=='string' || path.basename(anchorName(a.dataDir,a.planId))!==name)
       problem('ISOLATION_INCOMPLETE','隔离全局登记不完整；全局冻结');
-    const key=pathKey(a.dataDir);
-    const entries=await localEntries(new Store(a.dataDir));
+    anchors.set(name,a);
+    let entries=directories.get(a.dataDir);
+    if(!entries) {
+      entries=await localEntries(new Store(a.dataDir));
+      directories.set(a.dataDir,entries);
+    }
     if(!entries.some(e=>e.plan.planId===a.planId && e.plan.evidenceVersion===a.evidenceVersion))
       problem('ISOLATION_INCOMPLETE','全局隔离所指的数据目录或记录缺失；不能推断已解除隔离');
+    const key=pathKey(a.dataDir);
     if(!seen.has(key)){seen.add(key);all.push(...entries);}
   }
   // A local commit without its global anchor must never disappear from effective state.
   for(const e of own)if(!all.some(x=>x.plan.planId===e.plan.planId && pathKey(x.plan.dataDir)===pathKey(store.root)))
     problem('ISOLATION_INCOMPLETE','本地隔离缺少全局路径保护');
+  // operation_status also calls this directly. Verify fresh ownership and anchors before returning.
+  for(const [directory,entries] of directories) {
+    if(!isDeepStrictEqual(entries,await localEntries(new Store(directory))))
+      problem('ISOLATION_INCOMPLETE','读取期间隔离登记发生变化；全局冻结');
+  }
+  for(const [name,anchor] of anchors) {
+    if(!isDeepStrictEqual(anchor,await envelope(path.join(isolationDirectory,name))))
+      problem('ISOLATION_INCOMPLETE','读取期间隔离全局登记发生变化；全局冻结');
+  }
+  const finalNames=await anchorNames();
+  if(finalNames.length!==anchors.size || finalNames.some(name=>!anchors.has(name)))
+    problem('ISOLATION_INCOMPLETE','读取期间隔离全局登记文件集合发生变化；全局冻结');
   return {own,all};
 }
 export async function assertNotIsolated(store:Store,projectId?:string,paths:string[]=[]) {

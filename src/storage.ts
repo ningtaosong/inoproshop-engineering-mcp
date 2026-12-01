@@ -95,10 +95,15 @@ export class Store {
   async operations(): Promise<Operation[]> {
     const names = await fs.readdir(this.file('operations')).catch((e:any)=> { if(e.code==='ENOENT') return []; throw e; });
     const rows: Operation[] = [];
-    for(const f of names.filter(x=>x.endsWith('.json'))) {
-      const op=await this.operation(f.slice(0,-5));
-      if(!op) throw new DomainError('unknown','CORRUPT_RECORD','操作记录在读取期间消失');
-      rows.push(op);
+    const files=names.filter(name=>name.endsWith('.json'));
+    const batchSize=8;
+    for(let offset=0;offset<files.length;offset+=batchSize) {
+      const results=await Promise.allSettled(files.slice(offset,offset+batchSize).map(name=>this.operation(name.slice(0,-5))));
+      for(const result of results) {
+        if(result.status==='rejected') throw result.reason;
+        if(!result.value) throw new DomainError('unknown','CORRUPT_RECORD','操作记录在读取期间消失');
+        rows.push(result.value);
+      }
     }
     return rows;
   }
