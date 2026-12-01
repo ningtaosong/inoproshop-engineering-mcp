@@ -187,7 +187,7 @@ DSH 欢迎页／认证、CLI 接入、转储诊断和采证属于辅助维护；
 
 1. 阅读[安装与日常使用](docs/getting-started.md)，确认环境和直接编辑指定工程的使用方式。
 2. 选择一个客户端：[DSH 接入](docs/getting-started.md#接入-dsh)或 [Codex 固定版本接入](docs/codex-integration.md)。已有部署沿用原登记数据目录；一次只允许一个客户端占用工程服务。
-3. 在客户端指定 `.project` 文件或提供完整路径，说明需求与保留项。显式常驻模式使用[修改后自动保存流程](docs/resident-autosave.md)，实际修改经读回后保存原路径并保持打开；明确选择 batch 时才按[修改与持久化闭环](docs/getting-started.md#日常修改闭环)执行。未迁移工具不能在resident中自动降级；指南中的[只读解释](docs/getting-started.md#首次试用)示例保留其batch范围。
+3. 在客户端指定 `.project` 文件或提供完整路径，说明需求与保留项。显式常驻模式使用[修改后自动保存流程](docs/resident-autosave.md)，实际修改经读回后保存原路径并保持打开；明确选择 batch 时才按[修改与持久化闭环](docs/getting-started.md#明确选择-batch-的修改与持久化闭环)执行。未迁移工具不能在resident中自动降级；指南中的[只读解释](docs/getting-started.md#首次试用)示例保留其batch范围。
 4. 遇到运行中、冲突、unknown 或冻结，按[停止与保全](docs/getting-started.md#停止与保全)处理。切换客户端先走[正常服务移交](docs/startup-handoff.md#正常移交步骤与停止条件)，保留用户输入，确认原服务退出。
 
 ### 已验综合流程
