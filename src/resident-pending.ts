@@ -18,7 +18,7 @@ const uuid=(v:any)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-
 const hash=(v:any)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const commands:Record<string,string>={project_open:'inspect',object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'};
 
-export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:()=>Promise<Operation[]>}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
+export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:(launchId?:string)=>Promise<Operation[]>}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
  const ancestors=context.ancestors??[];
  const readOperations=context.readOperations??(()=>store.operations());
  if(ancestors.length>=16||ancestors.includes(op.operationId))fail('predecessor chain cycle or depth exceeds bound');
@@ -113,7 +113,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  const recheck=async()=>{
   await gone(identity.pid,identity);await gone(op.ownerPid!,op.ownerIdentity);
   if(!eq(await queueNames(),expected)||!eq(await fileIdentity(s.workingPath),current)||
-   !eq((await readOperations()).filter(o=>o.bridge?.launchId===launch),rows))fail('launch coverage/file/operations changed during assessment');
+   !eq((await readOperations(launch)).filter(o=>o.bridge?.launchId===launch),rows))fail('launch coverage/file/operations changed during assessment');
   for(const [ipc,names] of evidenceNames)if(!eq((await fs.readdir(ipc)).sort(),names))fail('operation evidence coverage changed during assessment');
   if(legacyRecheck)await legacyRecheck();
   for(const check of predecessorRechecks)await check();

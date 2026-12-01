@@ -41,6 +41,10 @@ test('only identical raw bytes skip checksum work; every read returns independen
   assert.deepEqual(await store.operation(id,compare),op);assert.equal(checks,2);
   await fs.writeFile(file,a);
   assert.deepEqual(await store.operation(id),op);assert.equal(checks,3);
+  const launchScan={...compare,outsideLaunch:new Set([id])};
+  assert.equal((await store.operations(launchScan)).some(row=>row.operationId===id),false);
+  await fs.writeFile(file,b); // Same decoded text, different original bytes.
+  assert.deepEqual((await store.operations(launchScan)).find(row=>row.operationId===id),op);
 });
 
 test('missing, unreadable, malformed and invalid records cannot seed or reuse a failed check',async()=>{
@@ -61,6 +65,73 @@ test('missing, unreadable, malformed and invalid records cannot seed or reuse a 
   await fs.unlink(file);assert.equal(await store.operation(id,compare),undefined);
   await fs.mkdir(file);
   await assert.rejects(store.operations(compare),{code:'CORRUPT_RECORD'});
+});
+
+test('launch recheck omits parsing only unchanged verified nonmembers; changed and new rows retain directory order',async t=>{
+  const {store,ids}=await sample(), originals=new Map();
+  await store.operations({phase:'capture',originals});
+  const outsideLaunch=new Set(ids.slice(1));
+  const changed=await store.operation(ids[3]);
+  changed.bridge={launchId:'this-launch'};
+  await store.saveOp(changed);
+  const added={...changed,operationId:crypto.randomUUID()};
+  await store.saveOp(added);
+  const expected=(await store.operations()).filter(row=>[ids[0],changed.operationId,added.operationId].includes(row.operationId));
+  const parse=JSON.parse,seen=[];
+  t.mock.method(JSON,'parse',text=>{
+    const envelope=parse(text);
+    seen.push(envelope.value.operationId);
+    return envelope;
+  });
+  const result=await store.operations({phase:'compare',originals,outsideLaunch});
+  assert.deepEqual(result,expected);
+  assert.deepEqual(seen.sort(),expected.map(row=>row.operationId).sort());
+  result[0].args.mutated=true;
+  assert.deepEqual(await store.operations({phase:'compare',originals,outsideLaunch}),expected);
+});
+
+test('omitted launch records still fail on changed malformed bytes, checksum or identity, disappearance and read errors',async t=>{
+  const {store,ids:[id]}=await sample(), originals=new Map(),outsideLaunch=new Set([id]);
+  await store.operations({phase:'capture',originals});
+  const file=store.file('operations/'+id+'.json'), bytes=await fs.readFile(file);
+  const wrongId={...JSON.parse(bytes).value,operationId:crypto.randomUUID()};
+  const scan=()=>store.operations({phase:'compare',originals,outsideLaunch});
+  for(const invalid of ['{',JSON.stringify({...JSON.parse(bytes),checksum:'bad'}),JSON.stringify({schemaVersion:1,value:wrongId,checksum:digest(canonical(wrongId))})]){
+    await fs.writeFile(file,invalid);
+    await assert.rejects(scan(),{code:'CORRUPT_RECORD'});
+  }
+  await fs.writeFile(file,bytes);
+  const read=fs.readFile.bind(fs);
+  for(const code of ['ENOENT','EACCES']){
+    const failure=t.mock.method(fs,'readFile',(name,...args)=>{
+      if(name===file)throw Object.assign(new Error(code),{code});
+      return read(name,...args);
+    });
+    try{await assert.rejects(scan(),{code:'CORRUPT_RECORD'});}finally{failure.mock.restore();}
+  }
+});
+
+test('launch recheck drains the failing batch and reports its first error in directory order',async t=>{
+  const {store,ids}=await sample(), originals=new Map(),outsideLaunch=new Set(ids);
+  await store.operations({phase:'capture',originals});
+  const read=fs.readFile.bind(fs),started=[],finished=[],release=Promise.withResolvers();
+  const batchStarted=Promise.withResolvers();
+  t.mock.method(fs,'readFile',async file=>{
+    const id=path.basename(file,'.json');
+    started.push(id);
+    if(started.length===8)batchStarted.resolve();
+    try{
+      if(id===ids[0]){await release.promise;throw Object.assign(new Error('gone'),{code:'ENOENT'});}
+      if(id===ids[1])throw Object.assign(new Error('access'),{code:'EACCES'});
+      return await read(file);
+    }finally{finished.push(id);}
+  });
+  const result=store.operations({phase:'compare',originals,outsideLaunch});
+  await batchStarted.promise;
+  release.resolve();
+  await assert.rejects(result,/操作记录在读取期间消失/);
+  assert.deepEqual(started,ids.slice(0,8));
+  assert.equal(finished.length,8);
 });
 
 test('operation batches preserve directory order with reversed completions, and reread on the next call',async()=>{
