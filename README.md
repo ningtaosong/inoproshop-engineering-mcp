@@ -1,6 +1,6 @@
 # InoProShop Engineering MCP
 
-功能分支的 [0.43.1 常驻操作等待时间补修](docs/resident-operation-latency.md)保留 38 项工具。在同一登记目录的两轮只读复测中，一次工程操作准入核对从约 19.5 秒降至 12.5 秒。日常入口仍为 0.43.0。
+0.43.2 修复候选版保留 38 项工具。一次未决操作核对中，服务对与首轮完全相同的文件字节省去重复校验和计算，每次仍重新读盘、解析并检查记录结构，首尾两轮完整校验。日常入口为 0.43.0。此前的工程读取计时归属 [0.43.1 复验](docs/resident-operation-latency.md)。
 
 
 **0.43.0 候选版已合入 main，共 38 项工具。** 在保持工程打开的常驻会话中，`variable_edit(add-struct-field)` 可为 Application 根下已有的普通非空 STRUCT 新增一个无初值的 BOOL、DINT 或 TIME 字段，读回后自动保存到原路径。12 月 1 日的 DSH CLI 验收用一次业务请求和一次同会话续接完成 7 项工程操作。实际新增一个 BOOL 字段，自动保存一次，同句柄内存编译一次（0 错误、0 警告），最终读回通过。151 次状态查询、答复勘误及早期失败见[分轮验收记录](docs/resident-struct-field-add.md)。固定入口及连接证据见[合并收尾说明](docs/0430-merge-closeout.md)。

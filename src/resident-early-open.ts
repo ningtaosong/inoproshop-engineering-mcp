@@ -70,7 +70,7 @@ export function explicitEarlyOpen(tool:string,args:any,proof:EarlyOpenProof){
 
 // A new operation owns this linkage, never the old unknown or its registration.
 // Verify the successful first native read before permitting subsequent requests.
-export async function continuedEarlyOpen(store:Store,proof:EarlyOpenProof,projects:Session[],read:(p:string)=>Promise<any>,resolveEarly?:(o:Operation)=>Promise<EarlyOpenProof|undefined>,probe:ProcessProbe=probeProcess,visited:string[]=[]):Promise<ContinuedOpen|undefined>{
+export async function continuedEarlyOpen(store:Store,proof:EarlyOpenProof,projects:Session[],read:(p:string)=>Promise<any>,resolveEarly?:(o:Operation)=>Promise<EarlyOpenProof|undefined>,probe:ProcessProbe=probeProcess,visited:string[]=[],readOperations=()=>store.operations()):Promise<ContinuedOpen|undefined>{
  if(visited.length>=16||visited.includes(proof.operationId))fail('successor chain cycle or depth exceeds bound');
  const same=projects.filter(s=>s.projectId===proof.projectId||s.sessionId===proof.sessionId||[s.sourcePath,s.workingPath].some(p=>pathKey(p)===pathKey(proof.projectPath)));
  if(!same.length)return;
@@ -78,11 +78,11 @@ export async function continuedEarlyOpen(store:Store,proof:EarlyOpenProof,projec
  const s=same[0];
  if(s.sessionMode!=='resident'||s.storageMode!=='direct'||s.editMode!=='direct'||s.sessionId===proof.sessionId||
   [s.workingPath,s.sourcePath,s.directPath??''].some(p=>pathKey(p)!==pathKey(proof.projectPath)))fail('registration has no fresh owned session');
- const operations=await store.operations();
+ const operations=await readOperations();
  const rows=operations.filter(o=>o.residentFreshOpen?.priorOperationId===proof.operationId&&o.tool==='project_open'&&o.resident);
  if(rows.length===1&&earlyOpenCandidate(rows[0])&&resolveEarly){
   const next=await resolveEarly(rows[0]);if(!next||!next.predecessorOperationIds?.includes(proof.operationId))fail('failed successor chain proof missing');
-  return continuedEarlyOpen(store,next!,projects,read,resolveEarly,probe,[...visited,proof.operationId]);
+  return continuedEarlyOpen(store,next!,projects,read,resolveEarly,probe,[...visited,proof.operationId],readOperations);
  }
  if(rows.length!==1)fail('unique successful successor open unavailable');
  const op=rows[0];if(op.status!=='succeeded'||!op.project)fail('successor is not a successful current session');
@@ -102,14 +102,14 @@ export async function continuedEarlyOpen(store:Store,proof:EarlyOpenProof,projec
   check?.passed!==true||!validProcessIdentity(check.processIdentity,op.bridge?.pid??-1)||check.launchId!==req.launchId||check.sequence!==1||check.requestHash!==residentHash(req)||check.resultHash!==residentHash(result)||check.diskHash!==proof.diskHash||check.processState!=='running'||check.exitRequiredForRequest!==false||
   returned?.projectId!==firstSession.projectId||returned?.sessionId!==firstSession.sessionId||returned?.diskHash!==proof.diskHash||op.project?.diskHash!==proof.diskHash)fail('successor request/completion differs');
  await verifyResidentResult(req,result,dir,check.processIdentity);
- return followNormalReopens(store,op,returned,s,operations,read,probe);
+ return followNormalReopens(store,op,returned,s,operations,read,probe,readOperations);
 }
 
 
 // Follow explicitly recorded fresh opens, rechecking their original basis. This never
 // adopts memory or changes a historical operation, and is bounded independently
 // of the failed-first-read chain above.
-async function followNormalReopens(store:Store,first:Operation,initial:Session,current:Session,operations:Operation[],read:(p:string)=>Promise<any>,probe:ProcessProbe):Promise<ContinuedOpen>{
+async function followNormalReopens(store:Store,first:Operation,initial:Session,current:Session,operations:Operation[],read:(p:string)=>Promise<any>,probe:ProcessProbe,readOperations:()=>Promise<Operation[]>):Promise<ContinuedOpen>{
  let prior=first,session=initial;const seen=new Set<string>();
  for(let depth=0;depth<16;depth++){
   if(seen.has(session.sessionId))fail('normal reopen chain cycle');seen.add(session.sessionId);
@@ -133,7 +133,7 @@ async function followNormalReopens(store:Store,first:Operation,initial:Session,c
    check?.passed!==true||!validProcessIdentity(check.processIdentity,candidate.bridge?.pid??-1)||check.launchId!==req.launchId||check.sequence!==1||check.requestHash!==residentHash(req)||check.resultHash!==residentHash(result)||check.diskHash!==req.diskHash||
    next?.projectId!==session.projectId||next?.sessionId!==pre.newSessionId||next?.diskHash!==req.diskHash||next?.applicationId!==result.data.applicationId||next?.lastStateOperationId!==candidate.operationId||next?.sessionMode!=='resident'||next?.storageMode!=='direct'||[next?.sourcePath,next?.workingPath,next?.directPath].some(p=>typeof p!=='string'||pathKey(p)!==pathKey(session.workingPath))||!Number.isFinite(priorEnd)||!Number.isFinite(Date.parse(candidate.startedAt))||Date.parse(candidate.startedAt)<priorEnd)fail('fresh open linkage differs');
   const old={...anchor!.project,lastStateOperationId:anchor!.operationId,diskHash:pre.diskHash,residentVersion:anchor!.response?.data?.residentVersion} as Session;
-  const proven=await verifyHistoricalClosedResident(store,old,candidate.operationId,{fileIdentity:req.fileIdentity,diskHash:req.diskHash},probe,read,readOnlyExit);
+  const proven=await verifyHistoricalClosedResident(store,old,candidate.operationId,{fileIdentity:req.fileIdentity,diskHash:req.diskHash},probe,read,readOnlyExit,readOperations);
   const {operationId,requestId,newSessionId,...recorded}=pre;
   if(!sameClosedResidentProof(recorded,proven))fail('fresh open precheck no longer matches original proof');
   await read(path.join(dir,'completed.json'));await read(path.join(dir,'before.json'));

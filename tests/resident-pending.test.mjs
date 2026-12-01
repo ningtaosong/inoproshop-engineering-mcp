@@ -185,6 +185,22 @@ for(const [kind,factory] of [['native receipt',readyEarly],['legacy fixed contro
  assert.equal(writes,1);assert.deepEqual(requests.map(r=>r.command),['inspect','read','change','read']);
  assert.deepEqual(await tree(c.ipc),before);assert.deepEqual(await fs.readFile(c.store.file('operations/'+c.op.operationId+'.json')),oldLedger);
  assert.equal((await c.store.operation(c.op.operationId)).status,'unknown');assert.notEqual(opened.data.session.sessionId,c.s.sessionId);
+ if(kind==='native receipt'){
+  const successor=await c.store.operation(opened.operationId),id=randomUUID();
+  const scanRows=c.store.operations.bind(c.store);
+  let added=false;
+  c.store.operations=async scan=>{
+   if(scan?.phase==='compare'&&!added){
+    await c.store.saveOp({...successor,operationId:id,requestId:randomUUID()});added=true;
+   }
+   return scanRows(scan);
+  };
+  try{
+   const competing=await c.assess();
+   assert.ok(added);assert.equal(competing.globalFrozen,true);
+   assert.match(competing.impacts[0].reason,/unique successful successor/);
+  }finally{c.store.operations=scanRows;if(added)await fs.unlink(c.store.file('operations/'+id+'.json'));}
+ }
  const successorBefore=c.store.file('ipc/'+opened.operationId+'/before.json'),savedBefore=await fs.readFile(successorBefore);
  for(const defect of ['missing','corrupt-owned-path']){
   if(defect==='missing')await fs.unlink(successorBefore);
@@ -342,6 +358,53 @@ test('ended resident unknown: readonly scoped assessment, original project and h
  assert.equal(related(a.impacts,undefined,await targetFiles([c.other])).length,0);assert.equal(related(a.impacts,undefined,await targetFiles([c.env.source])).length,1);
  const alias=path.join(c.env.dir,'hardlink.json');await fs.link(c.env.source,alias);assert.equal(related(a.impacts,undefined,await targetFiles([alias])).length,1);
  assert.deepEqual(await tree(c.env.dataDir),before);assert.equal((await c.store.operation(c.op.operationId)).status,'unknown');
+});
+
+for(const kind of ['launch membership','requestId duplicate'])test('middle scan observes a transient change in another ledger: '+kind,async t=>{
+ const c=await fixture(t),id=randomUUID(),file=c.store.file('operations/'+id+'.json');
+ const other={...c.op,operationId:id,requestId:randomUUID(),status:'succeeded',bridge:{...c.op.bridge,launchId:randomUUID()}};
+ await c.store.saveOp(other);
+ const saved=await fs.readFile(file),scanRows=c.store.operations.bind(c.store);
+ let middle=0,observed=false;
+ c.store.operations=async scan=>{
+  if(scan?.phase!=='compare'||++middle!==(kind==='launch membership'?2:1))return scanRows(scan);
+  await c.store.saveOp(kind==='launch membership'?{...other,bridge:c.op.bridge}:{...other,requestId:c.op.requestId});
+  try{observed=true;return await scanRows(scan);}finally{await fs.writeFile(file,saved);}
+ };
+ const state=await c.assess();
+ assert.ok(observed);assert.equal(state.globalFrozen,true);
+ assert.match(state.impacts[0].reason,kind==='launch membership'?/launch coverage/:/ownership\/status differs/);
+ assert.deepEqual(await fs.readFile(file),saved);
+});
+
+test('a new unresolved operation is observed by the final uncached scan',async t=>{
+ const c=await fixture(t),scanRows=c.store.operations.bind(c.store);
+ let final=false;
+ c.store.operations=async scan=>{
+  if(!scan){final=true;await c.store.saveOp({...c.op,operationId:randomUUID(),requestId:randomUUID()});}
+  return scanRows(scan);
+ };
+ await assert.rejects(c.assess(),/unresolved set changed/);assert.equal(final,true);
+});
+
+test('overlapping assessments keep private originals and release them on success or failure',async t=>{
+ const c=await fixture(t),scanRows=c.store.operations.bind(c.store),paused=Promise.withResolvers(),resume=Promise.withResolvers();
+ const maps=[];let failNext=true;
+ c.store.operations=async scan=>{
+  const rows=await scanRows(scan);
+  if(scan?.phase==='capture'){
+   maps.push(scan.originals);
+   if(failNext){failNext=false;paused.resolve();await resume.promise;throw Error('first scan interrupted');}
+  }
+  return rows;
+ };
+ const first=c.assess();await paused.promise;
+ try{
+  const next=await c.assess();assert.equal(next.globalFrozen,false);
+  assert.notStrictEqual(maps[0],maps[1]);assert.equal(maps[1].size,0);assert.ok(maps[0].size>0);
+ }finally{resume.resolve();await assert.rejects(first,/first scan interrupted/);}
+ assert.equal(maps[0].size,0);assert.equal((await c.assess()).globalFrozen,false);
+ assert.notStrictEqual(maps[0],maps[2]);assert.equal(maps[2].size,0);
 });
 test('service production guard blocks original and permits unrelated without modifying history',async t=>{
  const c=await fixture(t),service=new EngineeringService({dataDir:c.env.dataDir,testMode:true},new FixtureAdapter());service.pendingOptions.probe=c.probe;
