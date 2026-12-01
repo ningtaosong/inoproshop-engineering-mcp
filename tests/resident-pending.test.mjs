@@ -368,6 +368,8 @@ for(const kind of ['launch membership','requestId duplicate'])test('middle scan 
  let middle=0,observed=false;
  c.store.operations=async scan=>{
   if(scan?.phase!=='compare'||++middle!==(kind==='launch membership'?2:1))return scanRows(scan);
+  if(kind==='launch membership')assert.ok(scan.outsideLaunch.has(id));
+  else assert.equal(scan.outsideLaunch,undefined); // Request uniqueness requires all rows.
   await c.store.saveOp(kind==='launch membership'?{...other,bridge:c.op.bridge}:{...other,requestId:c.op.requestId});
   try{observed=true;return await scanRows(scan);}finally{await fs.writeFile(file,saved);}
  };
