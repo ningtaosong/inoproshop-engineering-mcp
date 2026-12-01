@@ -10,6 +10,7 @@ import {sameProcess,validProcessIdentity,type ProcessProbe} from './lease-proces
 import {replySchema} from './contracts.js';
 import {residentHash} from './resident.js';
 import {earlyOpenCandidate,earlyOwnership,closedServiceShutdown,continuedEarlyOpen,type EarlyOpenProof,type ContinuedOpen} from './resident-early-open.js';
+import type {ReadPendingOperations} from './resident-reopen.js';
 import {legacyEarlyCandidate,legacyEarlyOwnership} from './resident-legacy-early.js';
 
 const fail=(s:string):never=>{throw Error('Resident pending scope: '+s);};
@@ -18,7 +19,7 @@ const uuid=(v:any)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-
 const hash=(v:any)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const commands:Record<string,string>={project_open:'inspect',object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'};
 
-export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:(launchId?:string)=>Promise<Operation[]>}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
+export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:ReadPendingOperations}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
  const ancestors=context.ancestors??[];
  const readOperations=context.readOperations??(()=>store.operations());
  if(ancestors.length>=16||ancestors.includes(op.operationId))fail('predecessor chain cycle or depth exceeds bound');

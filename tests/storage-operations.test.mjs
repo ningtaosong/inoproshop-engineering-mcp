@@ -41,7 +41,7 @@ test('only identical raw bytes skip checksum work; every read returns independen
   assert.deepEqual(await store.operation(id,compare),op);assert.equal(checks,2);
   await fs.writeFile(file,a);
   assert.deepEqual(await store.operation(id),op);assert.equal(checks,3);
-  const launchScan={...compare,outsideLaunch:new Set([id])};
+  const launchScan={...compare,outsideScope:new Set([id])};
   assert.equal((await store.operations(launchScan)).some(row=>row.operationId===id),false);
   await fs.writeFile(file,b); // Same decoded text, different original bytes.
   assert.deepEqual((await store.operations(launchScan)).find(row=>row.operationId===id),op);
@@ -70,7 +70,7 @@ test('missing, unreadable, malformed and invalid records cannot seed or reuse a 
 test('launch recheck omits parsing only unchanged verified nonmembers; changed and new rows retain directory order',async t=>{
   const {store,ids}=await sample(), originals=new Map();
   await store.operations({phase:'capture',originals});
-  const outsideLaunch=new Set(ids.slice(1));
+  const outsideScope=new Set(ids.slice(1));
   const changed=await store.operation(ids[3]);
   changed.bridge={launchId:'this-launch'};
   await store.saveOp(changed);
@@ -83,19 +83,19 @@ test('launch recheck omits parsing only unchanged verified nonmembers; changed a
     seen.push(envelope.value.operationId);
     return envelope;
   });
-  const result=await store.operations({phase:'compare',originals,outsideLaunch});
+  const result=await store.operations({phase:'compare',originals,outsideScope});
   assert.deepEqual(result,expected);
   assert.deepEqual(seen.sort(),expected.map(row=>row.operationId).sort());
   result[0].args.mutated=true;
-  assert.deepEqual(await store.operations({phase:'compare',originals,outsideLaunch}),expected);
+  assert.deepEqual(await store.operations({phase:'compare',originals,outsideScope}),expected);
 });
 
 test('omitted launch records still fail on changed malformed bytes, checksum or identity, disappearance and read errors',async t=>{
-  const {store,ids:[id]}=await sample(), originals=new Map(),outsideLaunch=new Set([id]);
+  const {store,ids:[id]}=await sample(), originals=new Map(),outsideScope=new Set([id]);
   await store.operations({phase:'capture',originals});
   const file=store.file('operations/'+id+'.json'), bytes=await fs.readFile(file);
   const wrongId={...JSON.parse(bytes).value,operationId:crypto.randomUUID()};
-  const scan=()=>store.operations({phase:'compare',originals,outsideLaunch});
+  const scan=()=>store.operations({phase:'compare',originals,outsideScope});
   for(const invalid of ['{',JSON.stringify({...JSON.parse(bytes),checksum:'bad'}),JSON.stringify({schemaVersion:1,value:wrongId,checksum:digest(canonical(wrongId))})]){
     await fs.writeFile(file,invalid);
     await assert.rejects(scan(),{code:'CORRUPT_RECORD'});
@@ -112,7 +112,7 @@ test('omitted launch records still fail on changed malformed bytes, checksum or 
 });
 
 test('launch recheck drains the failing batch and reports its first error in directory order',async t=>{
-  const {store,ids}=await sample(), originals=new Map(),outsideLaunch=new Set(ids);
+  const {store,ids}=await sample(), originals=new Map(),outsideScope=new Set(ids);
   await store.operations({phase:'capture',originals});
   const read=fs.readFile.bind(fs),started=[],finished=[],release=Promise.withResolvers();
   const batchStarted=Promise.withResolvers();
@@ -126,7 +126,7 @@ test('launch recheck drains the failing batch and reports its first error in dir
       return await read(file);
     }finally{finished.push(id);}
   });
-  const result=store.operations({phase:'compare',originals,outsideLaunch});
+  const result=store.operations({phase:'compare',originals,outsideScope});
   await batchStarted.promise;
   release.resolve();
   await assert.rejects(result,/操作记录在读取期间消失/);

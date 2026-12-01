@@ -7,6 +7,8 @@ import {probeProcess,sameProcess,validProcessIdentity,type ProcessProbe} from '.
 import {residentHash,residentDependencies,verifyResidentCompletion,verifyResidentResult} from './resident.js';
 import {SAVE_POLICY} from './resident-save.js';
 import {residentDisk} from './resident-saved.js';
+export type ReadPendingOperations=(launchId?:string,priorSession?:Session)=>Promise<Operation[]>;
+type HistoricalImage={fileIdentity:string;diskHash:string;priorLaunchId?:string};
 const equal=(a:unknown,b:unknown)=>residentHash(a)===residentHash(b);
 const uuid=(s:any)=>typeof s==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s);
 
@@ -45,7 +47,7 @@ export async function verifyClosedResident(store:Store,s:Session,newOperationId:
 }
 // Internal evidence-only validation at a later bound open's recorded file
 // version. No admission path can replace a current-file read with this API.
-export async function verifyHistoricalClosedResident(store:Store,s:Session,newOperationId:string,image:{fileIdentity:string;diskHash:string},probe:ProcessProbe,read:(p:string)=>Promise<any>,recordedReadOnly=false,readOperations=()=>store.operations()){
+export async function verifyHistoricalClosedResident(store:Store,s:Session,newOperationId:string,image:HistoricalImage,probe:ProcessProbe,read:(p:string)=>Promise<any>,recordedReadOnly=false,readOperations:ReadPendingOperations=()=>store.operations()){
  return closedResidentProof(store,s,newOperationId,probe,read,image,recordedReadOnly,readOperations);
 }
 // A lost exit receipt supplies neither an exit code nor a last sequence. For
@@ -88,12 +90,15 @@ async function checkFinishedRead(op:Operation,request:any,result:any,check:any,i
     ('memoryModified' in data&&data.memoryModified!==false)||('compileCalls' in data&&data.compileCalls!==0)||!equal(await read(path.join(ipc,'first-error.json')),data.firstError))
   throw Error('Prior read conflict lacks the original post-snapshot rejection');
 }
-async function closedResidentProof(store:Store,s:Session,newOperationId:string,probe:ProcessProbe,read:(p:string)=>Promise<any>,historicalImage?:{fileIdentity:string;diskHash:string},recordedReadOnly=false,readOperations=()=>store.operations()){
+async function closedResidentProof(store:Store,s:Session,newOperationId:string,probe:ProcessProbe,read:(p:string)=>Promise<any>,historicalImage?:HistoricalImage,recordedReadOnly=false,readOperations:ReadPendingOperations=()=>store.operations()){
  const refuse=(message:string)=>new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED',message);
  try{
   if(s.sessionMode!=='resident'||s.storageMode!=='direct'||!s.lastStateOperationId||!s.diskHash)throw refuse('Missing prior resident registration');
-  const operations=await readOperations(),anchor=operations.find(o=>o.operationId===s.lastStateOperationId);
-  if(!anchor?.resident||anchor.status!=='succeeded'||anchor.project?.projectId!==s.projectId||anchor.project?.sessionId!==s.sessionId||!uuid(anchor.bridge?.launchId))throw refuse('Prior session anchor differs');
+  const expectedLaunch=historicalImage?.priorLaunchId;
+  const operations=uuid(expectedLaunch)?await readOperations(expectedLaunch,s):await readOperations();
+  const anchor=operations.find(o=>o.operationId===s.lastStateOperationId);
+  if(!anchor?.resident||anchor.status!=='succeeded'||anchor.project?.projectId!==s.projectId||anchor.project?.sessionId!==s.sessionId||!uuid(anchor.bridge?.launchId)||
+     (expectedLaunch!==undefined&&anchor.bridge?.launchId!==expectedLaunch))throw refuse('Prior session anchor differs');
   const launchId=anchor.bridge!.launchId!,directory=store.file('resident/'+launchId);
   const [intent,start,exit,stop,failed]=await Promise.all(['intent.json','process-start.json','process-exit.json','stop.json','first-error.json'].map(n=>read(path.join(directory,n))));
   const identity=start?.processIdentity,missingExit=exit===undefined;
