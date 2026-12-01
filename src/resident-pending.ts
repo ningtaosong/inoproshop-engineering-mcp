@@ -18,8 +18,9 @@ const uuid=(v:any)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-
 const hash=(v:any)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const commands:Record<string,string>={project_open:'inspect',object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'};
 
-export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
+export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:()=>Promise<Operation[]>}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
  const ancestors=context.ancestors??[];
+ const readOperations=context.readOperations??(()=>store.operations());
  if(ancestors.length>=16||ancestors.includes(op.operationId))fail('predecessor chain cycle or depth exceeds bound');
  const launch=op.bridge?.launchId;
  if(op.resident!==true||!uuid(launch)||s.sessionMode!=='resident'||s.storageMode!=='direct'||s.editMode!=='direct'||
@@ -49,7 +50,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  if(current.missing||!current.realPath||!current.fileId||pathKey(current.realPath)!==pathKey(s.workingPath))fail('original saved file identity/version unavailable');
  const changed=current.fileId!==intent.originalFileId||current.sha256!==s.diskHash;
  if(changed&&!earlyOpenCandidate(op))fail('original saved file identity/version changed');
- const all=await store.operations(),rows=all.filter(o=>o.bridge?.launchId===launch);
+ const all=await readOperations(),rows=all.filter(o=>o.bridge?.launchId===launch);
  if(rows.length!==exit.lastSequence||!rows.some(o=>o.operationId===op.operationId))fail('operation coverage differs');
  const queueNames=async()=> (await fs.readdir(root)).filter(n=>/^request-.*\.json$/.test(n)).sort();
  const expected=Array.from({length:rows.length},(_,i)=>`request-${i+1}.json`).sort();
@@ -91,7 +92,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
    if(linked||row.residentFreshOpen){
     const pre=await read(path.join(ipc,'resident-new-open-precheck.json')),prior=all.find(o=>o.operationId===row.residentFreshOpen?.priorOperationId);
     if(!linked||!prior?.project||!earlyOpenCandidate(prior)||prior.operationId===row.operationId||!eq(pre,{operationId:row.operationId,requestId:row.requestId,proof:pre?.proof})||row.residentFreshOpen?.proofHash!==residentHash(pre.proof)||pre.proof?.operationId!==prior.operationId)fail('predecessor precheck/operation binding incomplete');
-    const priorScope=await residentPendingScope(store,prior!,prior!.project!,[],read,probe,{ancestors:[...ancestors,row.operationId],proofOnly:true});
+    const priorScope=await residentPendingScope(store,prior!,prior!.project!,[],read,probe,{ancestors:[...ancestors,row.operationId],proofOnly:true,readOperations});
     if(!priorScope.earlyProof||!eq(pre.proof,priorScope.earlyProof)||priorScope.earlyProof!.diskHash!==req.diskHash||priorScope.earlyProof!.fileId!==req.fileIdentity||pathKey(priorScope.earlyProof!.projectPath)!==pathKey(req.projectPath)||priorScope.earlyProof!.launchId===launch||!Number.isFinite(Date.parse(row.startedAt))||Date.parse(row.startedAt)<Date.parse(priorScope.earlyProof!.nativeExitAt))fail('predecessor proof/version/time differs');
     await closedServiceShutdown(store,prior!.ownerIdentity,priorScope.earlyProof!.nativeExitAt,read,row.startedAt);
     if(eq(prior!.ownerIdentity,row.ownerIdentity)||prior!.bridge?.pid===identity.pid&&eq((await read(store.file('resident/'+prior!.bridge!.launchId+'/process-start.json')))?.processIdentity,identity))fail('predecessor reused original process instance');
@@ -112,7 +113,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  const recheck=async()=>{
   await gone(identity.pid,identity);await gone(op.ownerPid!,op.ownerIdentity);
   if(!eq(await queueNames(),expected)||!eq(await fileIdentity(s.workingPath),current)||
-   !eq((await store.operations()).filter(o=>o.bridge?.launchId===launch),rows))fail('launch coverage/file/operations changed during assessment');
+   !eq((await readOperations()).filter(o=>o.bridge?.launchId===launch),rows))fail('launch coverage/file/operations changed during assessment');
   for(const [ipc,names] of evidenceNames)if(!eq((await fs.readdir(ipc)).sort(),names))fail('operation evidence coverage changed during assessment');
   if(legacyRecheck)await legacyRecheck();
   for(const check of predecessorRechecks)await check();
@@ -121,9 +122,9 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  await recheck();
  const continuedBy=earlyProof&&!context.proofOnly?await continuedEarlyOpen(store,earlyProof,projects,read,async prior=>{
   if(!prior.project)fail('successor project binding missing');
-  const result=await residentPendingScope(store,prior,prior.project!,[],read,probe,{proofOnly:true});
+  const result=await residentPendingScope(store,prior,prior.project!,[],read,probe,{proofOnly:true,readOperations});
   predecessorRechecks.push(result.recheck);return result.earlyProof;
- },probe):undefined;
+ },probe,[],readOperations):undefined;
  // A verified later open already owns its own current-version guards. Do not
  // turn an ended historical read into a global freeze after a new-session edit.
  // Without that complete handoff, the original file must still be unchanged.

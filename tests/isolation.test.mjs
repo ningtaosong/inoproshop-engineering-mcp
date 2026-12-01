@@ -71,6 +71,57 @@ test('提交去重、重启；原未知/登记/工程/锁字节不变，状态�
  const sv=c.create(),status=await sv.call('session_status',{});assert.equal(status.data.globalFrozen,false);assert.equal(status.data.writeFrozen,true);assert.equal(status.data.availability,'active-project-isolated');assert.equal(status.data.pending[0].status,'unknown');
  assert.equal((await isolationState(new Store(c.env.dataDir))).own.length,1);assert.equal((await c.store.operation(c.op.operationId)).status,'unknown');
 });
+test('独立隔离观察在返回前重新核对归属、日志和全局锚点，下一次调用重新读盘',async t=>{
+ const c=await context(t),p=await c.plan();
+ await commitIsolation(p);
+ const ledger=c.store.file('isolation-ledger.json'),journal=c.store.file('isolation-journal/'+p.planId+'.json');
+ const op=c.store.file('operations/'+c.op.operationId+'.json');
+ const anchor=path.join(isolationDirectory,digest(path.resolve(c.store.root).toLowerCase()+':'+p.planId)+'.json');
+ const registry=c.store.file('registry.json');
+ // All modified files belong to the temporary fixture. Keep the original bytes for each subcase.
+ const changeValue=async(file,change)=>{
+   const {value}=JSON.parse(await fs.readFile(file,'utf8'));
+   change(value);
+   await atomicJson(file,{schemaVersion:1,value,checksum:digest(canonical(value))});
+ };
+ for(const [file,change,code] of [
+   [ledger,()=>changeValue(ledger,v=>{v.entries[0].committedAt+='-changed';}),'ISOLATION_INCOMPLETE'],
+   [journal,()=>changeValue(journal,v=>{v.reason+='-changed';}),'ISOLATION_INCOMPLETE'],
+   [op,()=>changeValue(op,v=>{v.startedAt+='-changed';}),'ISOLATION_OWNERSHIP'],
+   [op,()=>fs.unlink(op),'ISOLATION_OWNERSHIP'],
+   [registry,()=>fs.writeFile(registry,'{}'),'CORRUPT_RECORD'],
+   [anchor,()=>fs.unlink(anchor),'ISOLATION_INCOMPLETE'],
+   [anchor,()=>changeValue(anchor,v=>{v.evidenceVersion='changed';}),'ISOLATION_INCOMPLETE'],
+ ]) {
+   const before=await fs.readFile(file),original=Store.prototype.get;
+   let reads=0;
+   const hook=t.mock.method(Store.prototype,'get',async function(name){
+     if(this.root===c.store.root && name==='isolation-ledger.json' && ++reads===2) await change();
+     return original.call(this,name);
+   });
+   try {
+     await assert.rejects(isolationState(c.store),{code});
+     assert.equal(reads,2);
+   }finally{hook.mock.restore();await fs.writeFile(file,before);}
+ }
+ // A new anchor can appear even after the final per-directory evidence check.
+ const originalRead=fs.readdir;
+ let scans=0;
+ const listing=t.mock.method(fs,'readdir',async function(dir,...args){
+   const names=await originalRead.call(this,dir,...args);
+   return dir===isolationDirectory && ++scans===2 ? [...names,randomUUID()+'.json'] : names;
+ });
+ try {
+   await assert.rejects(isolationState(c.store),{code:'ISOLATION_INCOMPLETE'});
+   assert.equal(scans,2);
+ }finally{listing.mock.restore();}
+ assert.equal((await isolationState(c.store)).own[0].plan.planId,p.planId);
+ const before=await fs.readFile(journal);
+ try{
+   await fs.unlink(journal);
+   await assert.rejects(isolationState(c.store),{code:'ISOLATION_INCOMPLETE'});
+ }finally{await fs.writeFile(journal,before);}
+});
 test('并发提交只提交一次，另一提交忙或去重，不出现重复处置',async t=>{
  const c=await context(t),p=await c.plan();const results=await Promise.allSettled([commitIsolation(p),commitIsolation(p)]);
  assert.ok(results.some(x=>x.status==='fulfilled'));for(const r of results)if(r.status==='rejected')assert.equal(r.reason.code,'MAINTENANCE_EXCLUSIVE');

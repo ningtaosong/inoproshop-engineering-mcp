@@ -45,8 +45,8 @@ export async function verifyClosedResident(store:Store,s:Session,newOperationId:
 }
 // Internal evidence-only validation at a later bound open's recorded file
 // version. No admission path can replace a current-file read with this API.
-export async function verifyHistoricalClosedResident(store:Store,s:Session,newOperationId:string,image:{fileIdentity:string;diskHash:string},probe:ProcessProbe,read:(p:string)=>Promise<any>,recordedReadOnly=false){
- return closedResidentProof(store,s,newOperationId,probe,read,image,recordedReadOnly);
+export async function verifyHistoricalClosedResident(store:Store,s:Session,newOperationId:string,image:{fileIdentity:string;diskHash:string},probe:ProcessProbe,read:(p:string)=>Promise<any>,recordedReadOnly=false,readOperations=()=>store.operations()){
+ return closedResidentProof(store,s,newOperationId,probe,read,image,recordedReadOnly,readOperations);
 }
 // A lost exit receipt supplies neither an exit code nor a last sequence. For
 // this path the immutable native queue is the independent dispatch inventory.
@@ -88,11 +88,11 @@ async function checkFinishedRead(op:Operation,request:any,result:any,check:any,i
     ('memoryModified' in data&&data.memoryModified!==false)||('compileCalls' in data&&data.compileCalls!==0)||!equal(await read(path.join(ipc,'first-error.json')),data.firstError))
   throw Error('Prior read conflict lacks the original post-snapshot rejection');
 }
-async function closedResidentProof(store:Store,s:Session,newOperationId:string,probe:ProcessProbe,read:(p:string)=>Promise<any>,historicalImage?:{fileIdentity:string;diskHash:string},recordedReadOnly=false){
+async function closedResidentProof(store:Store,s:Session,newOperationId:string,probe:ProcessProbe,read:(p:string)=>Promise<any>,historicalImage?:{fileIdentity:string;diskHash:string},recordedReadOnly=false,readOperations=()=>store.operations()){
  const refuse=(message:string)=>new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED',message);
  try{
   if(s.sessionMode!=='resident'||s.storageMode!=='direct'||!s.lastStateOperationId||!s.diskHash)throw refuse('Missing prior resident registration');
-  const operations=await store.operations(),anchor=operations.find(o=>o.operationId===s.lastStateOperationId);
+  const operations=await readOperations(),anchor=operations.find(o=>o.operationId===s.lastStateOperationId);
   if(!anchor?.resident||anchor.status!=='succeeded'||anchor.project?.projectId!==s.projectId||anchor.project?.sessionId!==s.sessionId||!uuid(anchor.bridge?.launchId))throw refuse('Prior session anchor differs');
   const launchId=anchor.bridge!.launchId!,directory=store.file('resident/'+launchId);
   const [intent,start,exit,stop,failed]=await Promise.all(['intent.json','process-start.json','process-exit.json','stop.json','first-error.json'].map(n=>read(path.join(directory,n))));

@@ -77,7 +77,7 @@ async function checkGone(pid:number,identity:any,probe:ProcessProbe) {
  if(now.state==='running'&&validProcessIdentity(now.identity,pid)&&now.identity.platform===identity.platform&&now.identity.host===identity.host&&!sameProcess(now.identity,identity))return;
  fail(now.state==='running'?'original process instance still active':'process absence unconfirmed');
 }
-async function scoped(store:Store,op:Operation,projects:Session[],context:PendingContext):Promise<PendingImpact> {
+async function scoped(store:Store,op:Operation,projects:Session[],context:PendingContext,readOperations:()=>Promise<Operation[]>):Promise<PendingImpact> {
  const probe=context.probe??probeProcess;
  if(op.fingerprint!==digest(canonical({tool:op.tool,args:op.args})))fail('original request fingerprint mismatch');
  if(op.response&&(!replySchema.safeParse(op.response).success||op.response.status!==op.status||
@@ -126,7 +126,7 @@ async function scoped(store:Store,op:Operation,projects:Session[],context:Pendin
  let residentRecheck:(()=>Promise<void>)|undefined;
  if(op.resident===true){
   if(creating||reqFiles.length!==1||pathKey(directory!)!==pathKey(root))fail('resident requires one bound operation request');
-  const proof=await residentPendingScope(store,op,s!,projects,read,probe);residentBasis=proof.basis;residentRecheck=proof.recheck;earlyProof=proof.earlyProof;continuedBy=proof.continuedBy;
+  const proof=await residentPendingScope(store,op,s!,projects,read,probe,{readOperations});residentBasis=proof.basis;residentRecheck=proof.recheck;earlyProof=proof.earlyProof;continuedBy=proof.continuedBy;
  }
  const launches=new Set<string>();
  for(const p of op.resident===true?[]:reqFiles){
@@ -163,13 +163,19 @@ async function scoped(store:Store,op:Operation,projects:Session[],context:Pendin
  return {operationId:op.operationId,requestId:op.requestId,scope:'project',reason:'original processes ended; outcome remains unknown',projectId:creating?c!.projectId:s!.projectId,files,...(creating?{basis:'creation-publication-chain-v1; current file identities; historical IDs only when recorded'}:residentBasis?{basis:residentBasis}:{}),...(earlyProof?{earlyProof,continuedBy}:{})};
 }
 export async function assessPending(store:Store,context:PendingContext={}) {
+ const originals=new Map<string,Buffer>();
+ try{return await assessPendingRecords(store,context,originals);}
+ finally{originals.clear();}
+}
+async function assessPendingRecords(store:Store,context:PendingContext,originals:Map<string,Buffer>) {
  await maintenanceGuard();
- const registry=await store.registry(),operations=await store.operations(),isolation=await isolationState(store);
+ const registry=await store.registry(),operations=await store.operations({phase:'capture',originals}),isolation=await isolationState(store);
+ const readOperations=()=>store.operations({phase:'compare',originals});
  const covered=new Set(isolation.own.flatMap(e=>e.plan.operationIds)),impacts:PendingImpact[]=[];
  for(const op of operations){
   if(op.operationId===context.exclude||covered.has(op.operationId)||!['running','unknown'].includes(op.status))continue;
   if(op.status==='running'&&context.running?.has(op.operationId))continue;
-  try {if(operations.filter(o=>o.requestId===op.requestId).length!==1)fail('original request identity ambiguous');impacts.push(await scoped(store,op,registry.projects,context));}
+  try {if(operations.filter(o=>o.requestId===op.requestId).length!==1)fail('original request identity ambiguous');impacts.push(await scoped(store,op,registry.projects,context,readOperations));}
   catch(e:any){impacts.push({operationId:op.operationId,requestId:op.requestId,scope:'global',reason:e.message??String(e),files:[]});}
  }
  // Unrelated accepted/completed calls may update the active pointer or add rows.

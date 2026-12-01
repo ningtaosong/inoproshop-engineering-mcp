@@ -32,8 +32,20 @@ export async function atomicJson(file: string, value: unknown) {
 }
 export async function readJson(file: string): Promise<any | undefined> {
   try { return JSON.parse(await fs.readFile(file,'utf8')); }
-  catch(e: any) { if(e.code==='ENOENT') return undefined; throw new DomainError('unknown','CORRUPT_RECORD',`记录无法读取，已冻结写入：${file}`); }
+  catch(e: any) { return unreadableJson(file,e); }
 }
+function unreadableJson(file:string,error:NodeJS.ErrnoException):undefined {
+  if(error.code==='ENOENT')return undefined;
+  throw new DomainError('unknown','CORRUPT_RECORD',`记录无法读取，已冻结写入：${file}`);
+}
+function storedValue(name:string,r:any,identicalBytes=false) {
+  if(r===undefined)return undefined;
+  if(r.schemaVersion!==1 || (!identicalBytes && r.checksum!==digest(canonical(r.value))))
+    throw new DomainError('unknown','CORRUPT_RECORD',`记录校验失败，保留原文件并冻结写入：${name}`);
+  return r.value;
+}
+// Owned by one pending assessment. Only the first scan fills the map.
+type OperationScan = {phase:'capture'|'compare';originals:Map<string,Buffer>};
 export const alive = (pid: number) => { try { process.kill(pid,0); return true; } catch(e: any) { return e.code==='EPERM'; } };
 export interface Operation {
   schemaVersion: 1; operationId: string; requestId: string; tool: string; args: any;
@@ -86,28 +98,42 @@ export class Store {
     await atomicJson(this.file(name), {schemaVersion:1,checksum:digest(canonical(value)),value});
   }
   async get(name: string): Promise<any | undefined> {
-    const r = await readJson(this.file(name));
-    if(r===undefined) return undefined;
-    if(r.schemaVersion!==1 || r.checksum!==digest(canonical(r.value)))
-      throw new DomainError('unknown','CORRUPT_RECORD',`记录校验失败，保留原文件并冻结写入：${name}`);
-    return r.value;
+    return storedValue(name,await readJson(this.file(name)));
   }
-  async operations(): Promise<Operation[]> {
+  async operations(scan?:OperationScan): Promise<Operation[]> {
     const names = await fs.readdir(this.file('operations')).catch((e:any)=> { if(e.code==='ENOENT') return []; throw e; });
     const rows: Operation[] = [];
-    for(const f of names.filter(x=>x.endsWith('.json'))) {
-      const op=await this.operation(f.slice(0,-5));
-      if(!op) throw new DomainError('unknown','CORRUPT_RECORD','操作记录在读取期间消失');
-      rows.push(op);
+    const files=names.filter(name=>name.endsWith('.json'));
+    const batchSize=8;
+    for(let offset=0;offset<files.length;offset+=batchSize) {
+      const results=await Promise.allSettled(files.slice(offset,offset+batchSize).map(name=>this.operation(name.slice(0,-5),scan)));
+      for(const result of results) {
+        if(result.status==='rejected') throw result.reason;
+        if(!result.value) throw new DomainError('unknown','CORRUPT_RECORD','操作记录在读取期间消失');
+        rows.push(result.value);
+      }
     }
     return rows;
   }
-  async operation(id:string):Promise<Operation|undefined> {
+  async operation(id:string,scan?:OperationScan):Promise<Operation|undefined> {
     if(!/^[a-f0-9-]{36}$/i.test(id)) throw new DomainError('unknown','CORRUPT_RECORD','无效操作记录身份');
-    const op=await this.get('operations/'+id+'.json');
+    const name='operations/'+id+'.json';
+    let op:Operation|undefined,bytes:Buffer|undefined;
+    if(scan){
+      const file=this.file(name);
+      let envelope;
+      try {
+        bytes=await fs.readFile(file);
+        envelope=JSON.parse(bytes.toString('utf8'));
+      }
+      catch(e:any){return unreadableJson(file,e);}
+      const identical=scan.phase==='compare' && scan.originals.get(file)?.equals(bytes);
+      op=storedValue(name,envelope,identical);
+    }else op=await this.get(name);
     if(op!==undefined && (op.operationId!==id || typeof op.requestId!=='string' || typeof op.tool!=='string' ||
       !op.args || typeof op.fingerprint!=='string' || !['running','unknown','succeeded','failed','conflict','unsupported'].includes(op.status) || !Number.isInteger(op.ownerPid)))
       throw new DomainError('unknown','CORRUPT_RECORD','操作记录结构损坏');
+    if(op!==undefined && scan?.phase==='capture')scan.originals.set(this.file(name),bytes!);
     return op;
   }
   async saveOp(op: Operation) { await this.put('operations/'+op.operationId+'.json',op); }
