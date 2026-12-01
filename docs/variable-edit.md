@@ -1,6 +1,6 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
-当前功能分支另提供[resident普通STRUCT新增字段](resident-struct-field-add.md)：`add-struct-field` 新增一个无初值字段，严格读回后自动保存且保持打开。下述旧动作继续仅限batch，语义不变；本子项不表示整个S4b完成。
+0.43.0 已合入[常驻普通 STRUCT 新增字段](resident-struct-field-add.md)。`add-struct-field` 支持 Application 根下已有普通非空 STRUCT，新增一个无初值的 BOOL、DINT 或 TIME 字段，严格读回后自动保存原路径并保持工程打开。其他变量编辑动作仍限 batch，S4b 的其他范围见[路线图](../agent.md#当前路线与范围变更规则)。
 
 已合并的0.38.0候选扩展 add-initializer：显式 section=VAR_INPUT／VAR_OUTPUT 时，仅给普通原生 ST FUNCTION_BLOCK 的唯一完整无修饰声明区补写已有 BOOL／DINT／TIME 单变量的缺失初值。原文及受支持 Method／Property／Get／Set 子树保全；缺证拒绝。旧动作及省略 section 的范围不变。见[设计与原失败](fb-interface-initializer-add.md)及[整合0.37.2后的独立复验](fb-interface-initializer-recheck-0380.md)。限定工程闭环通过；[合并、固定入口与连接](fb-interface-initializer-0380-merge.md)分别核对，不代表S4b全部完成。
 ## S4b 第三子阶段：基础类型与显式初值同步修改（0.26.0 已合并）
@@ -83,6 +83,6 @@ Agent 查询内部对象身份及当前 expectedHash、expectedSnapshot、expect
 0.36.0真实工程覆盖PROGRAM VAR与根GVL；FUNCTION、FUNCTION_BLOCK普通VAR的保护有离线测试，本轮没有其新增真实工程验收。构建、入口和连接状态见[合并收尾](variable-initializer-0360-merge.md)，不代表整个S4b完成。
 
 
-## 历史0.39分支：已有普通结构体新增字段（未纳入本候选）
+## 历史0.39分支：已有普通结构体新增字段（当时未合入 main）
 
-`add-struct-field` 保留在原 `codex/struct-field-add` 与 `codex/resident-mcp-session` 历史中；真实验收在准备阶段停止。当前 `codex/resident-merge-prep` 已移除此动作，`variable_edit` 恢复main 0.38输入及原动作语义；不可调用新增字段。原[设计](struct-field-add.md)、[失败记录](struct-field-add-acceptance.md)保持原样。其恢复需另行授权及真实验收，本轮不继续。
+`add-struct-field` 保留在原 `codex/struct-field-add` 与 `codex/resident-mcp-session` 历史中；真实验收在准备阶段停止。当时的 `codex/resident-merge-prep` 已移除此动作，`variable_edit` 恢复main 0.38输入及原动作语义；不可调用新增字段。原[设计](struct-field-add.md)、[失败记录](struct-field-add-acceptance.md)保持原样。其恢复需另行授权及真实验收，本轮不继续。
