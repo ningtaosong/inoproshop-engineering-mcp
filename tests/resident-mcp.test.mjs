@@ -1,3 +1,4 @@
+import {planStructField,applyStructInsertion,STRUCT_NATIVE} from '../dist/struct-field.js';
 import {readFileSync as readPackageBytes} from 'node:fs';
 const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json',import.meta.url),'utf8')).version;
 import {test} from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';import {promises as fs} from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID} from 'node:crypto';
@@ -5,7 +6,7 @@ import {ResidentChannel,residentDependencies as deps,residentHash as hash,reside
 import {SAVE_POLICY,saveReady} from '../dist/resident-save.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
-import {verifyClosedResident,closedApplicationBinding} from '../dist/resident-reopen.js';
+import {verifyClosedResident,verifyHistoricalClosedResident,sameClosedResidentProof,closedApplicationBinding} from '../dist/resident-reopen.js';
 import {EngineeringService} from '../dist/service.js';import {digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {schemas,outputSchemas,VERSION} from '../dist/contracts.js';
 import {waitForOperation} from './operation-wait.mjs';
 import {statusWire} from './status-wire-helper.mjs';
@@ -15,7 +16,7 @@ test('archived native declaration and ST pair is a supported root PROGRAM',async
  const archive=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
  for(const {dependencies:s} of archive.snapshots){const id='76817b8e-cf3d-4b51-82a0-fb6e8bc7c778',raw=structuredClone(s),r=residentObject(s,id,s.applications[0]);assert.equal(r.objectId,id);assert.equal(r.implementation,s.nodes[id].implementation);assert.deepEqual(r.embeddedObjectTypes,s.nodes[id].embeddedObjectTypes);assert.deepEqual(s,raw);}
 });
-async function fixture(t,{omitApplication=false,onOpening}={}){
+async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'InoPro resident ')),file=path.join(root,'case.project');await fs.writeFile(file,'fixed project');
  const identity={version:1,platform:process.platform,host:os.hostname().toLowerCase(),pid:12345,startId:'987654321'};
  const n={state:state(file),writes:0,saves:0,builds:0,requests:[],launches:0,fault:null,child:null,loops:[],running:true};
@@ -35,15 +36,17 @@ async function fixture(t,{omitApplication=false,onOpening}={}){
     await put('before.json',{state:before,diskHash:req.diskHash});
     const data={applications:[{applicationId:APP,path:['Application']}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
-    if(req.command==='change'){
+    if(['change','add_struct_field'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
-      if(req.args.implementation===before.nodes[OBJ].implementation){
+      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:'replace-implementation'});
-       n.state.nodes[OBJ].implementation=req.args.implementation;n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
+       const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
+       if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
        await put('after.json',{state:after,diskHash:req.diskHash});await put('verification.json',{equal:true,expected:actual,actual});
        if(n.beforeSave)await n.beforeSave(req);
        const ready=saveReady(req,after);await put('save-ready.json',ready);
@@ -97,10 +100,24 @@ async function fixture(t,{omitApplication=false,onOpening}={}){
      if(n.fault==='false-pass')data.buildPassed=false;
      if(n.fault==='extra-build')data.compileCalls=2;
     }
-    if(['read','change'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,OBJ,APP));
+    if(['read','change','add_struct_field'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,OBJ,APP));
     if(req.command==='list'){const {declaration,implementation,...o}=residentObject(n.state,OBJ,APP);Object.assign(data,{objects:[o],total:1,complete:true,nextOffset:null,excluded:[{objectId:APP,path:['Application'],reason:'not a root POU'}]});}
     if(n.fault==='wrong-path')data.path=['wrong'];if(n.fault==='saved')data.saved=true;if(n.fault==='list-row')data.objects=[];if(n.fault==='embedded-mismatch')data.embeddedObjectTypes=[ST];
     data.residentEvidence={launchId:intent.launchId,sequence:req.sequence,processIdentity:{pid:identity.pid,startId:identity.startId},requestHash:hash(req),requestCompleted:true,ideExitRequested:false};
+    if(readReceipts){
+     const entered={launchId:intent.launchId,requestHash:hash(req),processIdentity:data.residentEvidence.processIdentity};
+     await put('request-entered.json',entered);
+     const row={...entered,scheme:'resident-public-ownership-v1',ordinal:1,operationId:req.operationId,requestId:req.requestId,sequence:req.sequence,projectPath:req.projectPath,
+      projectHandle:0,raw:{returned:before.openedProjects['0'],primary:before.openedProjects['0'],all:Object.values(before.openedProjects),readErrors:[]},
+      scriptHash:intent.scriptHash,coreHash:intent.coreHash,nativeValidation:{passed:true,error:null},attempts:{open:1,read:req.sequence,replace:n.writes,build:n.builds}};
+     await put('ownership-0001.json',row);data.residentEvidence.ownershipRecords=[{name:'ownership-0001.json',sha256:hash(row)}];
+     if(n.fault==='readonly-conflict'){
+      status='conflict';const firstError={dispatched:false,phase:'snapshot-returned',type:'Rejection',message:'Object listing version changed; restart first page'};
+      for(const key of Object.keys(data))if(key!=='residentEvidence')delete data[key];
+      Object.assign(data,{saved:false,reopened:false,closed:false,saveCalls:0,saveOutcome:'not-attempted',recoverableRejection:true,secondaryErrors:[],firstError});
+      await put('first-error.json',firstError);
+     }
+    }
     const result={contractVersion:'1.0.0',operationId:req.operationId,requestId:req.requestId,status,summary:'fixture-only',data};await put('result.json',result);
     if(n.fault==='missing-completion')return;
     await put('completed.json',{launchId:intent.launchId,sequence:req.sequence,processIdentity:data.residentEvidence.processIdentity,requestHash:hash(req),resultHash:hash(result)});
@@ -234,6 +251,60 @@ test('closed resident proof accepts original legal initial open with inferred un
  assert.equal(p.priorSessionId,s.sessionId);assert.equal(p.operationIds.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(Object.hasOwn(original.args,'applicationId'),false);
 });
 
+// The old service and native process are simulated; all request/ledger verification uses production paths.
+for(const fault of ['none','partial-publish','extra-request','missing-request','queue-mismatch','foreign-owner','foreign-probe-domain','explicit-null-exit','process-error','unrecorded-save','missing-entered','missing-first-error','missing-owner-row','wrong-snapshot','prior-write','live-service','live-ide','unconfirmed','disk-change','nonzero','signal','unknown','running']){
+ test('fresh disk open after exited read-only session without exit receipt: '+fault,async t=>{
+  const f=await fixture(t,{omitApplication:true,readReceipts:true});
+  if(fault==='prior-write')await f.change(await f.read(),'old-write');
+  f.n.fault='readonly-conflict';
+  const listed=await f.call('object_list',{...f.target,limit:1,expectedResidentVersion:'e'.repeat(64)});
+  assert.equal(listed.status,'conflict',JSON.stringify(listed));
+  f.n.running=false;f.n.child.emit('exit',0,null);await f.channel.observe();await f.service.store.release();
+  const dir=f.n.intent.directory,req=f.n.requests.at(-1),ipc=req.directory,exitFile=path.join(dir,'process-exit.json');
+  await fs.unlink(exitFile);
+  if(fault==='partial-publish')await fs.writeFile(path.join(dir,'request-3.json.publishing'),'{}');
+  if(fault==='extra-request')await fs.copyFile(path.join(dir,'request-2.json'),path.join(dir,'request-3.json'));
+  if(fault==='missing-request')await fs.unlink(path.join(dir,'request-2.json'));
+  if(fault==='queue-mismatch')await fs.writeFile(path.join(dir,'request-2.json'),JSON.stringify({...req,command:'change'}));
+  if(fault==='foreign-owner'){const op=await f.service.store.operation(req.operationId);op.ownerIdentity.startId='23';await f.service.store.saveOp(op);}
+  if(fault==='explicit-null-exit')await fs.writeFile(exitFile,'null');
+  if(fault==='process-error')await fs.writeFile(path.join(dir,'process-error.json'),'{}');
+  if(fault==='unrecorded-save')await fs.writeFile(path.join(ipc,'save-call.json'),'null');
+  if(fault==='missing-entered')await fs.unlink(path.join(ipc,'request-entered.json'));
+  if(fault==='missing-first-error')await fs.unlink(path.join(ipc,'first-error.json'));
+  if(fault==='missing-owner-row')await fs.unlink(path.join(ipc,'ownership-0001.json'));
+  if(fault==='wrong-snapshot'){const b=await readJson(path.join(ipc,'before.json'));b.diskHash='0'.repeat(64);await fs.writeFile(path.join(ipc,'before.json'),JSON.stringify(b));}
+  const op=await f.service.store.operation(req.operationId),start=await readJson(path.join(dir,'process-start.json'));
+  if(fault==='unknown'||fault==='running'){op.status=fault;await f.service.store.saveOp(op);}
+  if(fault==='disk-change')await fs.appendFile(f.file,'external change');
+  if(fault==='nonzero'||fault==='signal')await fs.writeFile(exitFile,JSON.stringify({launchId:req.launchId,processIdentity:start.processIdentity,pid:start.processIdentity.pid,code:fault==='nonzero'?2:null,signal:fault==='signal'?'SIGTERM':null,lastSequence:2,at:new Date().toISOString()}));
+  const probe=async pid=>{
+   if(fault==='foreign-probe-domain')return {state:'running',identity:{version:1,platform:process.platform,host:'different-machine',pid,startId:'7'}};
+   if(fault==='live-service'&&pid===op.ownerPid)return {state:'running',identity:op.ownerIdentity};
+   if(fault==='live-ide'&&pid===start.processIdentity.pid)return {state:'running',identity:start.processIdentity};
+   if(fault==='unconfirmed')return {state:'unconfirmed',reason:'fixture'};
+   return {state:'exited'};
+  };
+  const s=await f.service.store.session();
+  if(fault!=='none'){await assert.rejects(verifyClosedResident(f.service.store,s,'next-open',probe));return;}
+  const proof=await verifyClosedResident(f.service.store,s,'next-open',probe);
+  assert.equal(proof.basis,'exited-read-only-session');assert.equal(proof.exit,null);assert.equal(proof.operationIds.length,2);
+  const recorded={fileIdentity:proof.fileIdentity,diskHash:proof.diskHash};
+  await assert.rejects(verifyHistoricalClosedResident(f.service.store,s,'later',recorded,probe,readJson));
+  const historical=await verifyHistoricalClosedResident(f.service.store,s,'later',recorded,probe,readJson,true);
+  assert.ok(sameClosedResidentProof(proof,historical));assert.equal(sameClosedResidentProof({...proof,lastRequestFinishedAt:'changed'},historical),false);
+  let requests=0;const next=new EngineeringService(f.config,{residentOwned:()=>false,executeResident:async req=>{requests++;assert.equal(req.command,'inspect');throw Error('test stop at new native dispatch');}},{probe});
+  try{
+   const observed=await next.call('session_status',{});assert.equal(observed.data.session.residentObservation.state,'exited-read-only-session');assert.equal(requests,0);
+   const response=await waitForOperation(next.call.bind(next),await next.call('project_open',{sessionMode:'resident',projectPath:f.file,requestId:'fresh-disk-open'}));
+   const fresh=await next.store.operation(response.operationId);
+   assert.equal(requests,1);assert.notEqual(fresh.project.sessionId,s.sessionId);
+   assert.equal((await readJson(path.join(fresh.bridge.directory,'resident-reopen-precheck.json'))).exit,null);
+   assert.equal(await readJson(exitFile),undefined);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+  }finally{await next.store.release();}
+ });
+}
+
 // Production query + production closed-session proof; the IDE is a synthetic
 // producer in fixture(), never a real process or a copy of a historical ledger.
 for(const defect of ['none','missing-exit','abnormal-exit','missing-request','changed-result','changed-disk','different-session','missing-anchor','duplicate-path','old-service-active','probe-unconfirmed','registry-concurrent'])test('resident query fresh-open evidence: '+defect,async t=>{
@@ -356,7 +427,7 @@ for(const event of ['spawn-error','immediate-exit','close-without-exit'])test('r
  await assert.rejects(channel.execute(req,path.join(root,'other'),async()=>{}));assert.equal(launches,1);
 });
 
-test('all main 0.38 inputs remain exact after only documented optional resident additions; outputs unchanged',async()=>{
+test('main 0.38 input projection excludes documented resident and STRUCT additions only; outputs unchanged',async()=>{
  const {z}=await import('zod'),{withoutResidentExtension}=await import('./contract-compatibility.mjs');
  const base=JSON.parse(await fs.readFile('tests/fixtures/resident-main-0380-contracts.json','utf8'));
  for(const row of base.tools){assert.equal(hash(withoutResidentExtension(z.toJSONSchema(schemas[row.name],{io:'input'}))),row.input,row.name+' input');assert.equal(hash(z.toJSONSchema(outputSchemas[row.name])),row.output,row.name+' output');}
@@ -579,7 +650,7 @@ for(const fault of ['late-final-check','missing-witness','witness-read-failed','
   const change=async()=>{
    resume.release();const opened=await opening;assert.equal(opened.status,'succeeded');
    recordFile=service.store.file('operations/'+opened.operationId+'.json');
-   if(fault==='missing-witness')service.statusOpenCompletion=undefined;
+   if(fault==='missing-witness')service.statusProgress.completion=undefined;
    if(fault==='registry-field'){const r=await service.store.registry();r.unrelated='changed';await service.store.put('registry.json',r);}
    if(fault==='operation-field'){const op=await service.store.operation(opened.operationId);op.unrelated='changed';await service.store.saveOp(op);}
    if(fault==='foreign-running'){const op=await service.store.operation(opened.operationId);await service.store.saveOp({...op,operationId:randomUUID(),requestId:randomUUID(),status:'running',ownerPid:2147000001});}
@@ -595,15 +666,15 @@ for(const fault of ['late-final-check','missing-witness','witness-read-failed','
   }
   if(fault==='isolation-drift'){
    // Simulated read bundle drift, without modifying real global isolation files.
-   const explains=service.completedOpenExplains.bind(service);
-   service.completedOpenExplains=(b,a,r)=>explains(b,{...a,isolation:{...a.isolation,untrustedField:'changed'}},r);
+   const explains=service.observedOwnProgress.bind(service);
+   service.observedOwnProgress=(b,a,r)=>explains(b,{...a,isolation:{...a.isolation,untrustedField:'changed'}},r);
   }
   status=await statusWire(service);
  }});
  if(fault==='late-final-check'){assert.equal(status.status,'succeeded',JSON.stringify(status));assert.equal(attempts,2);}
  else {assert(['conflict','unknown'].includes(status.status),JSON.stringify(status));if(status.status==='conflict')assert.equal(status.data,undefined);assert(attempts<=2);}
  if(fault==='second-change'){assert.equal(attempts,2);assert.equal(status.error.code,'STATUS_EVIDENCE_CHANGED');}
- if(fault==='witness-read-failed'){assert(firstCapture);assert.equal(f.service.persistencePoison,undefined);assert.equal(f.service.statusOpenCompletion,undefined);}
+ if(fault==='witness-read-failed'){assert(firstCapture);assert.equal(f.service.persistencePoison,undefined);assert.equal(f.service.statusProgress.completion,undefined);}
  assert.deepEqual(await fs.readFile(recordFile),record,'status must not republish completion/finishedAt');
  assert.equal(f.n.requests.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.equal(f.n.builds,0);
 });
@@ -659,4 +730,158 @@ for(const stage of ['accepted','project-bound','native-start-bound'])test('statu
  }});
  assert.equal(status.status,'succeeded',JSON.stringify(status));assert.equal(status.data.session.projectId,f.opened.data.session.projectId);
  assert.equal(status.data.pending.length,0);assert.equal(f.n.requests.length,1);assert.equal(f.n.launches,1);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+
+async function structFixture(t){
+ const f=await fixture(t);Object.assign(f.n.state.nodes[OBJ],{path:['Application','ST_Config'],nativeTypeId:STRUCT_NATIVE,embeddedObjectTypes:[],implementation:null,declaration:'TYPE ST_Config :\r\nSTRUCT\r\n    Count : DINT := 7; // 中文\r\nEND_STRUCT\r\nEND_TYPE'});
+ f.add=(r,id,type='BOOL')=>f.call('variable_edit',{...f.target,requestId:id,objectId:OBJ,action:'add-struct-field',name:'Ready',type,expectedHash:r.data.contentHash,expectedResidentVersion:r.data.residentVersion,expectedSnapshot:r.data.snapshot,expectedDiskHash:r.data.diskHash});
+ return f;
+}
+
+// Pause only the fixture's publications. statusWire still invokes the production
+// observation and SDK output validation against the actual before/after files.
+function recordStatusDifference(service,t){
+ const observe=service.observedStatus.bind(service);
+ service.observedStatus=async(state,...args)=>{
+  try{return await observe(state,...args);}catch(error){
+   if(error.current){
+    const after=error.current,changed=(a,b)=>Object.keys({...a,...b}).filter(k=>JSON.stringify(a?.[k])!==JSON.stringify(b?.[k]));
+    const ops=after.operations.flatMap(row=>{
+     const previous=state.operations.find(o=>o.operationId===row.operationId),fields=changed(previous,row);
+     return fields.length?[{tool:row.tool,fields,from:previous?.status,to:row.status}]:[];
+    });
+    t.diagnostic(JSON.stringify({operations:ops,registry:changed(state.registry,after.registry),
+     sessions:after.registry.projects.map(s=>changed(state.registry.projects.find(o=>o.projectId===s.projectId),s)),
+     isolation:changed(state.isolation,after.isolation)}));
+   }
+   throw error;
+  }
+ };
+}
+for(const foreign of [false,true])test('CLI overlap: open publishes process identity during status, unrelated change='+foreign,async t=>{
+ let status,running;
+ const f=await fixture(t,{onOpening:async({service})=>{
+  const before=barrier(),start=barrier(),published=barrier(),finish=barrier(),execute=service.adapter.executeResident.bind(service.adapter);
+  service.adapter.executeResident=async(q,dir,onStart)=>{
+   before.release();await start.promise;
+   return execute(q,dir,async(...args)=>{await onStart(...args);published.release();await finish.promise;});
+  };
+  await before.promise;recordStatusDifference(service,t);
+  const list=service.store.operations.bind(service.store);let capture=true;
+  service.store.operations=async()=>{
+   const rows=await list();
+   if(capture){capture=false;running=rows.find(o=>o.tool==='project_open');start.release();await published.promise;
+    if(foreign){const registry=await service.store.registry();registry.foreign='outside';await service.store.put('registry.json',registry);}
+   }
+   return rows;
+  };
+  try{status=await statusWire(service);}finally{finish.release();}
+ }});
+ assert.equal(status.status,foreign?'conflict':'running');
+ assert.equal(status.data,undefined);
+ t.diagnostic('status wire '+JSON.stringify(status));
+ if(!foreign){assert.equal(status.operationId,running.operationId);assert.equal(status.requestId,running.requestId);
+  assert.equal((await f.service.call('operation_status',{operationId:status.operationId})).status,'succeeded');}
+ assert.equal(f.n.launches,1);assert.equal(f.n.requests.length,1);
+});
+for(const tool of ['object_list','object_read','variable_edit'])for(const foreign of [false,true])
+ test('CLI overlap: status crosses resident '+tool+' completion, unrelated change='+foreign,async t=>{
+ const f=await structFixture(t),initial=await f.read(),service=f.service;
+ const reached=barrier(),finish=barrier(),original=service.finish.bind(service);
+ service.finish=async(...args)=>{reached.release();await finish.promise;return original(...args);};
+ const operation=tool==='variable_edit'?f.add(initial,'cli-status-edit'):tool==='object_read'?f.read():f.call(tool,{...f.target,offset:0,limit:20});
+ await reached.promise;recordStatusDifference(service,t);
+ const list=service.store.operations.bind(service.store);let capture=true;
+ service.store.operations=async()=>{
+  const rows=await list();
+  if(capture){capture=false;finish.release();const result=await operation;assert.equal(result.status,'succeeded');
+   if(foreign){const registry=await service.store.registry();registry.foreign='outside';await service.store.put('registry.json',registry);}
+  }
+  return rows;
+ };
+ const status=await statusWire(service);
+ assert.equal(status.status,foreign?'conflict':'succeeded',JSON.stringify(status.error));
+ if(!foreign){assert.equal(status.data.pending.length,0);assert.equal(status.data.session.lastStateOperationId,(await operation).operationId);}
+ assert.equal(f.n.writes,Number(tool==='variable_edit'));assert.equal(f.n.saves,f.n.writes);
+});
+test('CLI overlap: a tampered completed read is never a completion witness',async t=>{
+ const f=await fixture(t),service=f.service,reached=barrier(),resume=barrier(),finish=service.finish.bind(service);
+ service.finish=async(...args)=>{reached.release();await resume.promise;return finish(...args);};
+ const reading=f.read();await reached.promise;
+ const list=service.store.operations.bind(service.store);let capture=true;
+ service.store.operations=async()=>{
+  const rows=await list();
+  if(capture){capture=false;resume.release();const result=await reading;
+   const row=await service.store.operation(result.operationId);row.response.summary+=' changed outside the service';await service.store.saveOp(row);}
+  return rows;
+ };
+ const status=await statusWire(service);
+ assert.equal(status.status,'conflict');assert.equal(status.error.code,'STATUS_EVIDENCE_CHANGED');
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+for(const type of ['BOOL','DINT','TIME'])test('resident struct public service keeps handle and auto-saves exact insertion '+type,async t=>{
+ const f=await structFixture(t),r=await f.read(),before=structuredClone(f.n.state);
+ const result=await f.add(r,'field',type);assert.equal(result.status,'succeeded',JSON.stringify(result));
+ assert.equal(result.data.saved,true);assert.equal(result.data.saveCalls,1);assert.equal(result.data.reopened,false);assert.equal(result.data.compileCalls,0);
+ before.nodes[OBJ].declaration=r.data.declaration.replace('END_STRUCT','    Ready : '+type+';\r\nEND_STRUCT');assert.deepEqual(f.n.state,before);
+ const current=await f.read();assert.equal(current.data.declaration,before.nodes[OBJ].declaration);assert.equal((await f.add(r,'field',type)).operationId,result.operationId);
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,1);assert.equal(f.n.launches,1);assert.equal(f.n.error,undefined);
+ const op=await f.service.store.operation(result.operationId);assert.equal(op.bridge!==undefined,true);
+ assert.equal((await readJson(path.join(op.bridge.directory,'saved-registration-committed.json'))).diskHash,result.data.diskHash);
+});
+test('resident struct service stale snapshot zero dispatch',async t=>{
+ const f=await structFixture(t),r=await f.read(),bytes=await fs.readFile(f.file);r.data.snapshot='f'.repeat(64);
+ const count=f.n.requests.length,result=await f.add(r,'stale-struct');assert.equal(result.status,'conflict');assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);assert.deepEqual(await fs.readFile(f.file),bytes);
+});
+test('resident generic code change does not acquire STRUCT declaration permission',async t=>{
+ const f=await structFixture(t),r=await f.read(),result=await f.change(r,'not-struct-action','');assert.equal(result.status,'unknown');assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
+});
+for(const fault of ['struct-extra','after-embedded','save-throw','save-dirty','save-read-mismatch','save-return-missing','save-receipt-missing'])test('resident struct independent verification freezes and never restores '+fault,async t=>{
+ const f=await structFixture(t),r=await f.read();f.n.fault=fault;
+ const result=await f.add(r,'fault-'+fault);assert.equal(result.status,'unknown',JSON.stringify(result));
+ const count=f.n.requests.length,writes=f.n.writes,saves=f.n.saves;await f.add(r,'later');assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,writes);assert.equal(f.n.saves,saves);
+ assert.equal(writes,1);assert.equal(saves,['struct-extra','after-embedded'].includes(fault)?0:1);
+});
+
+// Deterministic boundary: native exit arrives while the Node verifier is
+// publishing its last evidence, before execute returns to EngineeringService.
+for(const action of ['read','build','struct'])for(const event of ['nonzero','signal','close','error'])
+test('resident final publication stops observed '+event+' before '+action+' returns',async t=>{
+ const f=await(action==='struct'?structFixture(t):fixture(t)),before=await f.read();
+ const open=fs.open.bind(fs);let observed=0;const first=Error('process error during verification publication');
+ t.mock.method(fs,'open',async(file,...args)=>{
+  const handle=await open(file,...args);
+  if(String(file).startsWith(f.config.dataDir)&&path.basename(String(file))==='service-verification.json'&&!observed){
+   const sync=handle.sync.bind(handle);t.mock.method(handle,'sync',async()=>{
+    await sync();observed++;
+    if(event==='error')f.n.child.emit('error',first);
+    else {f.n.running=false;if(event==='close')f.n.child.emit('close',null,null);else f.n.child.emit('exit',event==='nonzero'?1:null,event==='signal'?'SIGTERM':null);}
+   });
+  }
+  return handle;
+ });
+ const requestId='final-publication-'+action;
+ const invoke=()=>action==='struct'?f.add(before,requestId):action==='build'?f.call('project_build',{...f.target,requestId,expectedResidentVersion:before.data.residentVersion}):f.read();
+ const result=await invoke();assert.equal(observed,1);assert.equal(result.status,'unknown',JSON.stringify(result));
+ const ledger=await f.service.store.operation(result.operationId);assert.equal(ledger.status,'unknown');
+ assert.equal((await f.call('operation_status',{operationId:result.operationId,reconcile:true})).status,'unknown');
+ const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);
+ if(action!=='read')assert.equal((await invoke()).operationId,result.operationId);
+ assert.equal(f.n.writes,action==='struct'?1:0);assert.equal(f.n.saves,action==='struct'?1:0);
+ const stop=await readJson(path.join(f.n.intent.directory,'stop.json'));assert(stop.error);
+ if(event==='error')assert.equal(stop.error.message,first.message);
+ assert.equal((await readJson(path.join(f.config.dataDir,'ipc',result.operationId,'result.json'))).status,'succeeded','raw native completion is preserved separately');
+});
+
+for(const event of ['exit','error'])test('resident live probe rechecks event observed during probe await: '+event,async t=>{
+ const f=await fixture(t),probe=f.channel.hooks.probe;
+ t.mock.method(f.channel.hooks,'probe',async(...args)=>{const value=await probe(...args);if(event==='exit'){f.n.running=false;f.n.child.emit('exit',1,null);}else f.n.child.emit('error',Error('error after probe observation'));return value;});
+ await assert.rejects(f.channel.live());
+});
+
+test('resident exit after completed response does not rewrite previous success',async t=>{
+ const f=await fixture(t),r=await f.read(),file=f.service.store.file('operations/'+r.operationId+'.json'),raw=await fs.readFile(file);
+ f.n.running=false;f.n.child.emit('exit',1,null);await f.channel.observe();
+ assert.equal((await f.read()).status,'unknown');assert.deepEqual(await fs.readFile(file),raw);
+ assert.equal(f.n.requests.length,2);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
 });

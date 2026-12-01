@@ -1,5 +1,5 @@
 {
-  "serverVersion": "0.41.0",
+  "serverVersion": "0.43.0",
   "contractVersion": "1.0.0",
   "toolCount": 38,
   "tools": [
@@ -581,7 +581,7 @@
             "maxLength": 160
           },
           "sessionMode": {
-            "description": "新推荐流程显式resident：同服务同IDE、默认不保存不关闭；省略或batch保留旧批处理语义。",
+            "description": "连续流程显式resident：打开和只读不保存；实际修改读回后保存原路径并保持打开。省略或batch保留旧批处理语义。",
             "type": "string",
             "enum": [
               "resident",
@@ -1014,6 +1014,7 @@
             ]
           },
           "expectedResidentVersion": {
+            "description": "resident 清单：首查 offset=0 默认省略，读取当前视图；project_open 的版本仅对应打开时点。续页传本次清单返回的 residentVersion。显式传值始终严格校验。",
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
@@ -7756,10 +7757,12 @@
                 "type": "string"
               }
             ],
-            "items": false,
+            "items": {
+              "type": "string"
+            },
             "minItems": 2,
             "maxItems": 2,
-            "description": "task_inspect 目标调用的完整 raw 数组，保留原名称、原备注。"
+            "description": "task_inspect 目标调用的完整 raw 数组。原程序名非空，原备注可为空。"
           },
           "programId": {
             "type": "string",
@@ -14274,7 +14277,8 @@
               "set-member-initializer",
               "set-type",
               "add-member-initializer",
-              "add-initializer"
+              "add-initializer",
+              "add-struct-field"
             ]
           },
           "name": {
@@ -14293,6 +14297,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80
+          },
+          "expectedResidentVersion": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "section": {
             "type": "string",
@@ -14336,8 +14344,7 @@
           "expectedSnapshot",
           "expectedDiskHash",
           "action",
-          "name",
-          "initializer"
+          "name"
         ],
         "additionalProperties": false
       },

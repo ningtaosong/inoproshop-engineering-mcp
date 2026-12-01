@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {singleIdentifier} from './st-lex.js';
 
 export const CONTRACT = '1.0.0';
-export const VERSION = '0.42.3';
+export const VERSION = '0.43.0';
 // Creation whitelist only. Read metadata below deliberately retains string return types.
 export const FUNCTION_RETURN_TYPES = ['DINT','BOOL','INT','REAL','TIME'] as const;
 export const stateSchema = z.enum(['running','succeeded','failed','conflict','unsupported','unknown']);
@@ -36,7 +36,7 @@ export const schemas = {
   project_open: z.object({ ...request, sessionMode:z.enum(['resident','batch']).optional().describe('连续流程显式resident：打开和只读不保存；实际修改读回后保存原路径并保持打开。省略或batch保留旧批处理语义。'), projectPath: z.string().min(1).max(2048), applicationId: uuid.optional() }).strict(),
   project_open_copy: z.object({ ...request, sourcePath: z.string().min(1).max(2048), applicationId: uuid.optional() }).strict(),
   project_activate: z.object({ ...request, projectId:uuid, applicationId:uuid.optional() }).strict(),
-  object_list: z.object({ ...target, expectedResidentVersion:hash.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(50) }).strict(),
+  object_list: z.object({ ...target, expectedResidentVersion:hash.optional().describe('resident 清单：首查 offset=0 默认省略，读取当前视图；project_open 的版本仅对应打开时点。续页传本次清单返回的 residentVersion。显式传值始终严格校验。'), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(50) }).strict(),
   object_read: z.object({ ...target, objectId: uuid }).strict(),
   project_search:z.object({...target,query:z.string().min(1).max(256),caseSensitive:z.boolean().default(false),matchMode:z.enum(['literal','identifier']).default('literal'),
     areas:z.array(z.enum(['name','declaration','implementation'])).min(1).max(3).default(['name','declaration','implementation']),
@@ -105,7 +105,11 @@ export const schemas = {
     oldProgramId:uuid.describe('原调用唯一解析到的根级 PROGRAM 定义 objectId。'),
     expectedOldProgramHash:hash.describe('原 PROGRAM 的 object_read.contentHash。'),
     expectedCallOrder:z.number().int().nonnegative().describe('task_inspect 目标调用的 order，零基。'),
-    expectedCall:z.tuple([z.string().min(1),z.string()]).describe('task_inspect 目标调用的完整 raw 数组，保留原名称、原备注。'),
+    expectedCall:z.tuple([z.string().min(1),z.string()]).meta({
+      description:'task_inspect 目标调用的完整 raw 数组。原程序名非空，原备注可为空。',
+      items:{type:'string'}, prefixItems:[{type:'string',minLength:1},{type:'string'}],
+      additionalItems:undefined // The tuple already fixes the length at two.
+    }),
     programId:uuid.describe('替换后新目标的同一 Application 根级 ST PROGRAM 定义 objectId；不是任务调用节点 GUID。'),
     expectedProgramHash:hash.describe('当前 object_read 读出的目标 PROGRAM contentHash。'),
     expectedTaskVersion:hash.describe('当前 task_inspect 的 configurationVersion，而不是 version。'),
@@ -167,13 +171,15 @@ export const schemas = {
     .refine(a=>['property_get','property_set'].includes(a.objectType??'')?[a.fbId,a.expectedPropertyHash,a.expectedAccessorVersion,a.expectedSnapshot,a.expectedDiskHash,a.implementation].every(x=>x!==undefined):[a.fbId,a.expectedPropertyHash,a.expectedAccessorVersion,a.expectedSnapshot,a.expectedDiskHash].every(x=>x===undefined),'Get/Set修改须绑定FB、Property声明、访问器结构、工程和磁盘版本；其他类型不接收访问器专用参数'),
   project_build: z.object({ ...request, ...target, expectedResidentVersion:hash.optional() }).strict(),
   variable_edit:z.object({...request,projectId:uuid,targetKind:z.literal('application').default('application'),applicationId:uuid,
-    objectId:uuid,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:z.enum(['add','set-initializer','set-member-initializer','set-type','add-member-initializer','add-initializer']),
-    name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/),type:z.enum(['BOOL','DINT','TIME']).optional(),initializer:z.string().min(1).max(80),
+    objectId:uuid,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:z.enum(['add','set-initializer','set-member-initializer','set-type','add-member-initializer','add-initializer','add-struct-field']),
+    name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/),type:z.enum(['BOOL','DINT','TIME']).optional(),initializer:z.string().min(1).max(80).optional(),expectedResidentVersion:hash.optional(),
     section:z.enum(['VAR_INPUT','VAR_OUTPUT']).optional(),
     expectedOldInitializer:z.string().max(80).optional(),expectedOldType:z.enum(['BOOL','DINT','TIME']).optional(),
     memberName:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/).optional(),
     typeObjectId:uuid.optional(),expectedTypeHash:hash.optional()}).strict()
-    .refine(a=>a.action==='add'?a.type!==undefined&&a.expectedOldInitializer===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
+    .refine(a=>a.action==='add-struct-field'?a.initializer===undefined&&a.expectedResidentVersion!==undefined:a.initializer!==undefined&&a.expectedResidentVersion===undefined,'新增结构体字段仅用于resident，且无初值；旧动作保持原参数')
+    .refine(a=>a.action==='add-struct-field'?a.type!==undefined&&[a.section,a.expectedOldInitializer,a.expectedOldType,a.memberName,a.typeObjectId,a.expectedTypeHash].every(x=>x===undefined):
+      a.action==='add'?a.type!==undefined&&a.expectedOldInitializer===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
       a.action==='set-initializer'?a.type===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined&&(!a.section||a.expectedOldInitializer!==undefined):
       a.action==='add-initializer'?a.type===undefined&&a.expectedOldType===undefined&&a.expectedOldInitializer===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
       a.action==='set-type'?a.type!==undefined&&a.expectedOldType!==undefined&&a.expectedOldInitializer!==undefined&&a.section===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:

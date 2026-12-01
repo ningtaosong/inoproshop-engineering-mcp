@@ -49,7 +49,7 @@ const S5B_PROMPT_STAGES:Record<string,readonly ('initial-open'|'reopen')[]> = {
 
 type StatusImage={registry:Registry;operations:Operation[];isolation:Awaited<ReturnType<typeof isolationState>>};
 class StatusObservationChanged extends DomainError {
-  constructor(readonly current:StatusImage){super('conflict','STATUS_EVIDENCE_CHANGED','查询期间登记、操作或隔离证据变化；请重新查询，不使用旧状态派发');}
+  constructor(readonly current:StatusImage){super('conflict','STATUS_EVIDENCE_CHANGED','登记、操作或隔离证据发生未确认变化。停止本轮后续写入并报告冲突');}
 }
 
 export class EngineeringService {
@@ -61,9 +61,9 @@ export class EngineeringService {
   private calls=new Set<Promise<Reply>>();
   private ownedOperations=new Set<string>();
   private runningOperations=new Set<string>();
-  // One process-local witness of a completed owned open. Not an admission token,
-  // persisted receipt or shutdown proof; optional capture cannot affect business.
-  private statusOpenCompletion?:{id:string;afterOperation:string;beforeRegistry:string;afterRegistry:string};
+  // Short-lived evidence for session_status only. Only this service's own
+  // published operation rows can explain a change across the two observations.
+  private statusProgress?:{id:string;rows:string[];completion?:{operation:string;beforeRegistry:string;afterRegistry:string}};
   private shutdownCompleted=new Map<string,{operation:string;image:string}>();
   private shutdownFailure?:Error;
   private shutdownLast?:{registry:string;file:string;disk:string};
@@ -157,40 +157,43 @@ export class EngineeringService {
         const running=new Set(this.runningOperations);
         const state=await assessPending(this.store,{...this.pendingOptions,owned:new Set(this.ownedOperations),running});
         try{return await this.observedStatus(state);}
-        catch(e){if(attempt===0&&e instanceof StatusObservationChanged&&this.completedOpenExplains(state,e.current,running))continue;throw e;}
+        catch(e){
+          if(attempt===0&&e instanceof StatusObservationChanged){
+            const progress=this.observedOwnProgress(state,e.current,running);
+            if(progress==='completed')continue;
+            if(progress)return {...reply('running','原操作仍在执行。仅用 operation_status 查询此 operationId；此回复没有可派发的工程快照'),operationId:progress.operationId,requestId:progress.requestId};
+          }
+          throw e;
+        }
       }
     } catch(e:any) {
-      if(e.code==='STATUS_EVIDENCE_CHANGED')return {...reply('conflict','状态读取期间记录已变化；本次快照作废，请重新查询，不据此派发工程请求'),error:{code:e.code,message:e.message}};
+      if(e.code==='STATUS_EVIDENCE_CHANGED')return {...reply('conflict','本次状态快照作废。停止后续工程步骤并报告冲突'),error:{code:e.code,message:e.message}};
       return {...reply('unknown','持久化记录或维护状态无法确认，工程派发已全局冻结',{session:null,pending:[],writeFrozen:true,globalFrozen:true,availability:'global-frozen'}),error:{code:e.code || 'CORRUPT_RECORD',message:e.message}};
     }
   }
-  private completedOpenExplains(before:Awaited<ReturnType<typeof assessPending>>,after:StatusImage,running:ReadonlySet<string>):boolean {
-    const w=this.statusOpenCompletion;
-    if(!w||this.persistencePoison||before.globalFrozen||!running.has(w.id)||!this.ownedOperations.has(w.id)||
-       canonical(before.isolation)!==canonical(after.isolation))return false;
-    const rows=before.operations.filter(o=>o.operationId===w.id),next=after.operations.filter(o=>o.operationId===w.id);
-    if(rows.length!==1||next.length!==1||canonical(next[0])!==w.afterOperation)return false;
-    if(canonical(rows[0])!==w.afterOperation&&!this.sameOpeningRequest(rows[0],next[0]))return false;
-    // Preserve every other row, its order and unknown fields. No name matching,
-    // broad status-error retry, historical reconcile or terminal rewrite.
-    if(canonical(before.operations.map(o=>o.operationId===w.id?next[0]:o))!==canonical(after.operations))return false;
-    return [w.beforeRegistry,w.afterRegistry].includes(canonical(before.registry))&&canonical(after.registry)===w.afterRegistry;
+  private async publishProgress(op:Operation) {
+    await this.store.saveOp(op);
+    const tracked=op.tool==='project_open'?op.args.sessionMode==='resident':op.project?.sessionMode==='resident'&&
+      (op.tool==='object_list'||op.tool==='object_read'||op.tool==='variable_edit'&&op.args.action==='add-struct-field');
+    if(!tracked)return;
+    if(this.statusProgress?.id!==op.operationId)this.statusProgress={id:op.operationId,rows:[]};
+    const hash=digest(canonical(op));
+    if(this.statusProgress.rows.at(-1)!==hash)this.statusProgress.rows.push(hash);
   }
-  private sameOpeningRequest(before:Operation,after:Operation):boolean {
-    if(before.status!=='running'||after.status!=='succeeded'||before.tool!=='project_open'||after.resident!==true||
-       Object.hasOwn(before,'finishedAt')||Object.hasOwn(before,'response'))return false;
-    // This service already accepted the exact original request. A read begun
-    // before launch may lack subsequently published process/project evidence;
-    // it must not lose or alter any evidence it DID read. Only object-property
-    // additions are possible; arrays, null, text and types remain exact.
-    for(const key of ['schemaVersion','operationId','requestId','tool','args','fingerprint','ownerPid','ownerIdentity','startedAt','registryVersion'] as const)
-      if(canonical(before[key])!==canonical(after[key]))return false;
-    const extendsImage=(a:unknown,b:unknown):boolean=>{
-      if(canonical(a)===canonical(b))return true;
-      if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)||Array.isArray(b))return false;
-      return Object.entries(a).every(([key,value])=>Object.hasOwn(b,key)&&extendsImage(value,(b as Record<string,unknown>)[key]));
-    };
-    return extendsImage({...before,status:'succeeded'},after);
+  private observedOwnProgress(before:Awaited<ReturnType<typeof assessPending>>,after:StatusImage,running:ReadonlySet<string>):'completed'|Operation|undefined {
+    const w=this.statusProgress;
+    if(!w||this.persistencePoison||before.globalFrozen||!running.has(w.id)||!this.ownedOperations.has(w.id)||
+       canonical(before.isolation)!==canonical(after.isolation)||after.isolation.own.some(e=>e.plan.operationIds.includes(w.id)))return;
+    const old=before.operations.filter(o=>o.operationId===w.id),next=after.operations.filter(o=>o.operationId===w.id);
+    if(old.length!==1||next.length!==1||canonical(before.operations.map(o=>o.operationId===w.id?next[0]:o))!==canonical(after.operations))return;
+    const row=next[0],oldHash=digest(canonical(old[0])),newHash=digest(canonical(row)),first=w.rows.indexOf(oldHash);
+    const base=canonical(before.registry),current=canonical(after.registry),done=w.completion;
+    if(done&&newHash===done.operation&&(first>=0||oldHash===newHash)&&
+       (base===done.beforeRegistry||base===done.afterRegistry)&&current===done.afterRegistry)return 'completed';
+    // An open can publish its PID / launch identity before committing a session.
+    // Return only the original operation reference; never use it to grant access.
+    if(!done&&first>=0&&first<w.rows.length-1&&w.rows.at(-1)===newHash&&base===current&&
+       row.tool==='project_open'&&row.status==='running'&&row.bridge?.pid&&row.bridge.launchId&&this.runningOperations.has(w.id))return row;
   }
   private async observedProject(state:Awaited<ReturnType<typeof assessPending>>,s:Session) {
     if(this.persistencePoison||state.globalFrozen)return {availability:'global-frozen',writeFrozen:true};
@@ -207,11 +210,12 @@ export class EngineeringService {
       // No request, lease or receipt is created. A later explicit project_open
       // must independently repeat this real proof against the then-current bytes.
       const proof=await verifyClosedResident(this.store,s,'status-observation',this.pendingOptions.probe);
-      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
+      const exitedReadOnly='basis' in proof;
+      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:exitedReadOnly?proof.basis:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
         explicitOpenRequired:true,nextAction:'project_open',sessionMode:'resident',projectPath:s.workingPath,
         priorSessionId:proof.priorSessionId,priorLaunchId:proof.priorLaunchId,anchorOperationId:proof.anchorOperationId,
         diskHash:proof.diskHash,fileIdentity:proof.fileIdentity,proofHash:residentHash(proof),
-        semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
+        semantics:exitedReadOnly?proof.semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
     } catch(e:any) {
       return {availability:'unresolved',writeFrozen:true,residentObservation:{state:'unconfirmed',channelOwnedByThisService:false,memoryHealthVerified:false,
         error:{code:e.code??'RESIDENT_RECONNECT_UNSUPPORTED',message:e.message??String(e)}}};
@@ -274,7 +278,7 @@ export class EngineeringService {
     if(isolated)return isolated;
     if(op.resident && args.reconcile)return op.response??this.operationReply(op,op.status,'常驻请求仅观察原操作；不以退出或旧文件重判，不重放');
     if(args.reconcile && (op.status==='running'||op.status==='unknown')) {
-      if(op.status==='running' && alive(op.ownerPid) && !this.persistencePoison) return this.operationReply(op,'running','原服务仍在执行，查询不会中断或重放');
+      if(op.status==='running' && alive(op.ownerPid) && !this.persistencePoison) return this.operationReply(op,'running','原服务仍在执行。仅继续用 operation_status 查询此 operationId');
       await this.store.acquire();
       // Formal maintenance commits require this lease too; recheck the race.
       const isolatedAfterLease=await this.isolatedObservation(op);
@@ -373,7 +377,7 @@ export class EngineeringService {
     const op:Operation={schemaVersion:1,registryVersion:1,operationId:randomUUID(),requestId,tool,args,fingerprint,status:'running',ownerPid:process.pid,startedAt:new Date().toISOString(),
       ownerIdentity:await ownProcessIdentity(),
       ...(switching?{activation:{previousActiveProjectId:registry.activeProjectId,revision:registry.revision}}:globalQuery?{}:{project:current})};
-    try {await this.store.saveOp(op);} // 持久化先于队列派发和工程修改。
+    try {await this.publishProgress(op);} // 持久化先于队列派发和工程修改。
     catch(e:any) {
       this.persistencePoison=e.message || String(e);
       return {...this.operationReply(op,'unknown','原请求登记无法可靠发布，未派发，后续工程操作已冻结'),error:{code:'PERSISTENCE_ERROR',message:this.persistencePoison!}};
@@ -399,7 +403,7 @@ export class EngineeringService {
     execution.finally(()=>this.runningOperations.delete(op.operationId)).catch(()=>{});
     this.queue=execution;
     return Promise.race([execution,new Promise<Reply>(resolve=> {
-      const timer=setTimeout(()=>resolve(this.operationReply(op,'running','请求已持久化，正在执行；请查询原 operationId')),this.config.responseWaitMs);
+      const timer=setTimeout(()=>resolve(this.operationReply(op,'running','请求已持久化，正在执行；仅用 operation_status 查询此 operationId。不要同时查询 session_status 或 project_list')),this.config.responseWaitMs);
       execution.finally(()=>clearTimeout(timer)).catch(()=>{});
     })]);
   }
@@ -449,9 +453,9 @@ export class EngineeringService {
     // Reobserving identical terminal evidence is not a new completion.
     if(op.status===result.status&&op.finishedAt&&canonical(op.response)===canonical(response))return;
 
-    let statusOpenBefore:Registry|undefined,statusOpenAfter:Registry|undefined;
+    let statusBefore:Registry|undefined,statusAfter:Registry|undefined;
     if(op.tool==='project_open'&&op.resident&&op.status==='running'&&result.status==='succeeded'&&this.ownedOperations.has(op.operationId)) {
-      try{statusOpenBefore=await this.store.registry();}
+      try{statusBefore=await this.store.registry();}
       catch(cause){diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
     }
     const switching=['project_create','project_open','project_open_copy','project_activate'].includes(op.tool);
@@ -484,15 +488,15 @@ export class EngineeringService {
         const committed=await this.store.activate(session,op);
         // Reconstruct only the already-verified activate transition; arbitrary
         // concurrent registry changes cannot become a trusted completion image.
-        if(statusOpenBefore)try {
-          const r=structuredClone(statusOpenBefore);
+        if(statusBefore)try {
+          const r=structuredClone(statusBefore);
           if(r.revision===op.activation.revision&&r.activeProjectId===op.activation.previousActiveProjectId&&r.lastTransitionOperationId!==op.operationId){
             const i=r.projects.findIndex(p=>p.projectId===committed.projectId);
             if(i<0)r.projects.push(committed);else r.projects[i]=committed;
             if(committed.editMode==='direct')r.version=2;
-            r.activeProjectId=committed.projectId;r.revision++;r.lastTransitionOperationId=op.operationId;statusOpenAfter=r;
+            r.activeProjectId=committed.projectId;r.revision++;r.lastTransitionOperationId=op.operationId;statusAfter=r;
           }
-        }catch(cause){statusOpenBefore=undefined;diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
+        }catch(cause){statusBefore=undefined;diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
         result={...result,data:{...result.data,projectPath:committed.workingPath,editMode:committed.editMode||'copy',session:committed,
           reused:op.tool==='project_activate'||(await this.store.operations()).some(o=>o.operationId!==op.operationId&&o.status==='succeeded'&&o.project?.projectId===committed.projectId)}};
       }
@@ -502,7 +506,9 @@ export class EngineeringService {
       const r=await this.store.registry();const s=r.projects.find(p=>p.projectId===op.project!.projectId);
       if(!s)throw new DomainError('unknown','PROJECT_RECORD_MISSING','无法提交原工程结果');
       if(s.lastStateOperationId!==op.operationId) {
-        if(op.resident&&op.tool==='code_apply_change'){
+        const track=op.resident&&this.statusProgress?.id===op.operationId;
+        if(track)statusBefore=structuredClone(r);
+        if(op.resident&&(op.tool==='code_apply_change'||op.tool==='variable_edit'&&op.args.action==='add-struct-field')){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
           await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -517,15 +523,17 @@ export class EngineeringService {
         if(result.data?.taskConfigurationVersion)s.taskConfigurationVersion=result.data.taskConfigurationVersion as string;
         s.buildApplicable=op.resident?residentBuildApplies(s,result.data):buildApplies(s,s);
         s.lastStateOperationId=op.operationId;await this.store.saveSession(s);
-        if(op.resident&&op.tool==='code_apply_change'&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
+        // saveSession writes this session and increments the registry revision.
+        if(track)statusAfter={...r,revision:r.revision+1};
+        if(op.resident&&(op.tool==='code_apply_change'||op.tool==='variable_edit'&&op.args.action==='add-struct-field')&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
       }
     }
     op.status=result.status; op.finishedAt=new Date().toISOString();
     op.response={...result,operationId:op.operationId,requestId:op.requestId};
     await this.store.saveOp(op);
-    if(statusOpenBefore&&statusOpenAfter&&op.status==='succeeded')try {
-      this.statusOpenCompletion={id:op.operationId,afterOperation:canonical(op),
-        beforeRegistry:canonical(statusOpenBefore),afterRegistry:canonical(statusOpenAfter)};
+    if(statusBefore&&statusAfter&&op.status==='succeeded'&&this.statusProgress?.id===op.operationId)try {
+      this.statusProgress.completion={operation:digest(canonical(op)),
+        beforeRegistry:canonical(statusBefore),afterRegistry:canonical(statusAfter)};
     }catch(cause){diagnosticStderr({kind:'status-open-witness-unavailable',operationId:op.operationId,error:errorDetails(cause)});}
     // 失败的新目标只释放自己的临时源锁；不释放服务锁或已登记工程的锁。unknown 原锁保留。
     if(!op.resident && switching && !['succeeded','unknown'].includes(result.status) && op.project &&
@@ -581,11 +589,11 @@ export class EngineeringService {
     if(pathKey(await fs.realpath(s.workingPath))!==pathKey(s.directPath!))throw new DomainError('conflict','PROJECT_PATH_CHANGED','工程路径身份变化');
     await this.guardPending(op.tool,op.args,op.operationId,s);
     op.resident=true;op.bridge={directory:this.store.file('ipc/'+op.operationId)};
-    op.dispatchFiles=await targetFiles([s.workingPath]);await this.store.saveOp(op);
-    const binding=command==='change'?await savedRegistryBinding(this.store,s):undefined;
+    op.dispatchFiles=await targetFiles([s.workingPath]);await this.publishProgress(op);
+    const binding=['change','add_struct_field'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
-    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.store.saveOp(op);});
+    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
     if(binding&&raw.status==='succeeded'){
       await this.store.acquire(s.sourcePath);await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
       await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -1013,7 +1021,7 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','当前常驻工程只支持定位、读取、限定实现区修改后保存及内存编译；不切换或回落旧路径');
+    if(residentActive&&!(op.tool==='variable_edit'&&a.action==='add-struct-field')&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','当前常驻工程只支持定位、读取、限定实现区修改后保存及内存编译；不切换或回落旧路径');
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);
@@ -1059,7 +1067,7 @@ export class EngineeringService {
         }
       }
       if(session.sessionMode==='resident'&&!this.adapter.residentOwned?.()){
-        if(op.tool!=='project_open'||a.sessionMode!=='resident')throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','仅明确重新打开已正常关闭的原文件；不接管或恢复内存');
+        if(op.tool!=='project_open'||a.sessionMode!=='resident')throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','仅允许明确请求从已核实的保存文件新开常驻会话');
         const proof=await verifyClosedResident(this.store,session,op.operationId,this.pendingOptions.probe);
         const directory=this.store.file('ipc/'+op.operationId);await fs.mkdir(directory,{recursive:true});
         const nextSessionId=randomUUID();await fs.writeFile(path.join(directory,'resident-reopen-precheck.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,newSessionId:nextSessionId,...proof},null,2),{flag:'wx'});
@@ -1070,7 +1078,7 @@ export class EngineeringService {
         session={...session,sessionMode:'resident'};
       }else if(session.sessionMode==='resident'||this.adapter.residentOwned?.())throw new DomainError('conflict','RESIDENT_SWITCH_UNSUPPORTED','常驻工程不能通过旧打开/激活/副本路径切换');
       await assertNotIsolated(this.store,session.projectId,[session.sourcePath,session.workingPath]);
-      op.project={...session};await this.store.saveOp(op);
+      op.project={...session};await this.publishProgress(op);
       if(op.tool==='project_open'&&a.sessionMode==='resident'&&!this.adapter.residentOwned?.()){
         const pending=await this.guardPending(op.tool,a,op.operationId,session);
         const candidates=pending.impacts.filter(i=>i.earlyProof&&!i.continuedBy&&explicitEarlyOpen(op.tool,a,i.earlyProof));
@@ -1080,7 +1088,7 @@ export class EngineeringService {
           const proof=prior[0].earlyProof!,directory=this.store.file('ipc/'+op.operationId);
           await fs.mkdir(directory,{recursive:true});
           await fs.writeFile(path.join(directory,'resident-new-open-precheck.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,proof},null,2),{flag:'wx'});
-          op.residentFreshOpen={priorOperationId:proof.operationId,proofHash:residentHash(proof)};await this.store.saveOp(op);
+          op.residentFreshOpen={priorOperationId:proof.operationId,proofHash:residentHash(proof)};await this.publishProgress(op);
         }
       }
       await this.store.acquire(session.sourcePath);
@@ -1098,10 +1106,11 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    op.project={...s};await this.store.saveOp(op);
+    op.project={...s};await this.publishProgress(op);
     if(s.sessionMode==='resident'){
-      const command=({object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
+      const command=op.tool==='variable_edit'&&a.action==='add-struct-field'?'add_struct_field':({object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
+      if(command==='add_struct_field'&&(a.expectedResidentVersion!==s.residentVersion||a.expectedSnapshot!==s.snapshot||a.expectedDiskHash!==s.diskHash))throw new DomainError('conflict','STRUCT_VERSION_CHANGED','结构体修改需当前读取的工程、磁盘和内存版本');
       if(command==='build'&&(!a.expectedResidentVersion||a.expectedResidentVersion!==s.residentVersion))throw new DomainError('conflict','RESIDENT_BUILD_VERSION_REQUIRED','编译需当前读取的residentVersion，版本变化先重新读取');
       return this.bridge(op,command,s,a);
     }

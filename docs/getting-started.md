@@ -1,8 +1,8 @@
 # 安装、接入与日常离线试用
 
-当前main为 **0.42.3候选版／38项工具**。已支持的[连续读改流程](resident-autosave.md)：Agent显式使用resident打开，必要读取后修改Application根普通ST POU实现区，严格读回后自动保存原路径并保持打开；只读／无修改不保存，编译按明确请求。保存提交工程全部未保存内容。已完成[同一DSH会话两轮限定注释修改、自动保存及独立读回](dsh-resident-autosave-704009a.md)，不代表全部写工具已迁移或PLC运行通过。其余工程工具在resident下仍拒绝，省略模式仍为兼容batch；下文旧保存重开示例属于batch及原验收时点。
+当前 main 为 **0.43.0 候选版，38 项工具**。显式打开 resident 会话后，可按[连续读改流程](resident-autosave.md)修改根普通 ST POU 实现区，或为[根普通结构体新增一个限定字段](resident-struct-field-add.md)。写后核对成功时自动保存该工程的全部未保存内容，工程保持打开。只读查询和无修改操作均不保存。明确请求编译时，编译当前句柄中的 Application。下文的保存关闭重开示例属于 batch 模式。
 
-内部身份、哈希和操作引用由Agent获取。日常配置已离线更新至0.42.3的934efe4固定构建，见[合并与入口状态](0423-merge-closeout.md)；0.42.1／0.42.2退出补修及0.42.3状态一致性补修均已合并。当前保留的工程连接仍运行52f6245固定构建，原[同一CLI只读验收](session-status-final-readonly-recheck.md)保持其归属；新固定入口的日常握手、模型接收和Desktop连接未验。旧[0.42.0连接](daily-entry-0420-check.md)及退出失败记录保留。外部保存不能静默接纳，不能接管任意用户IDE或跨客户端未保存会话。
+内部身份、版本和操作引用由 Agent 读取。12 月 1 日的正式 CLI 使用受验构建 `ea3aaa3d5b2c`。日常配置离线更新后的实际握手、模型接收和 Desktop 连接仍待验证。[0.43.0 固定入口与验证归属](0430-merge-closeout.md)及[之前的 CLI 只读验收](session-status-final-readonly-recheck.md)分别留证。
 
 0.34.3 时已完成[一次 DSH CLI 最小模型接入](offline-trial-readiness-0343.md)：同一正式连接取得 37 项工具，模型实际调用一次 environment_inspect，返回 0.34.3。本次未打开工程，不代表 Desktop 握手、指令全文进入模型上下文、桌面交互或链接点击通过。已有工程闭环见 [0.34.2 双路报警](offline-alarm-acceptance-0342.md)与 [0.34.3 追加／替换复验](task-program-inventory-order.md)，各自保留原归属。
 
@@ -22,18 +22,18 @@
 
 1. 使用已核验的固定构建，确认 Node、dist/server.js 和工作目录存在，不指向正在变化的开发目录。
 2. 备份现有配置，只调整 InoProShop 条目，不覆盖账号或其他插件。参考[普通 MCP 模板](../config/dsh.example.patch.yml)及[headless 增量模板](../config/dsh.headless-trial.example.patch.yml)。模板没有凭证。
-3. maxInstructionBytes: 65536 放在 MCP 客户端 config 层，与 serverName、transport 同级。当前0.42.3的934固定构建含标题实测为 **65,245 字节**；当前活52连接加载的是原65,031字节，新说明尚未由该连接加载。换构建须重新核对，不截断指令或盲目提高上限。
+3. 在 MCP 客户端 config 层为 `maxInstructionBytes` 设置 65536，与 serverName、transport 同级。0.43.0 受验 CLI 指令含标题共 65,151 字节。换构建时按同一客户端口径复核。
 4. CLI 最终合成配置中 credentials、authorization、deepseek-account 必须启用，模型保持原账号配置；只启用一个目标 MCP 条目。Desktop 已登录不等于 headless 自动可用，不把凭证写入模板。
 5. 从连接／会话记录确认实际版本和完整工具清单，再按需要进行一次只读查询。不要让模型凭记忆列举工具；启动成功或退出码 0 单独不算接通。
 
-当前日常配置入口（已离线更新，最终日常连接未验）和沿用的登记目录：
+本机固定入口的目录格式和实际登记目录如下。合并提交前 12 位取自本次部署记录，使用前核对日常配置中的实际路径。
 
 ~~~text
-D:\InoPro-Fixed\0.42.3-934efe4b855e\dist\server.js
+D:\InoPro-Fixed\0.43.0-<合并提交前12位>\dist\server.js
 D:\InoPro\.local\dsh-phase4-repair-20261028-A1
 ~~~
 
-[0.34.3临时CLI](offline-trial-readiness-0343.md)、[0.35聚合成员补写](aggregate-member-initializer-add.md)、[0.36普通变量补写](variable-initializer-add.md)及[0.38.0入口验收](fb-interface-initializer-0380-merge.md)保留各自原时点记录，不作为当前客户端已加载证明。当前保留0.42.0回退构建 `D:\InoPro-Fixed\0.42.0-080a67eeb403`，Codex配置不变；无需为文档同步切换或重启活连接。Desktop欢迎页问题继续独立保留。其他电脑填写自己的已核实路径，不原样套用本机目录。
+[0.34.3临时CLI](offline-trial-readiness-0343.md)、[0.35聚合成员补写](aggregate-member-initializer-add.md)、[0.36普通变量补写](variable-initializer-add.md)及[0.38.0入口验收](fb-interface-initializer-0380-merge.md)保留各自原时点记录，不作为当前客户端已加载证明。当前保留 0.42.3 回退构建 `D:\InoPro-Fixed\0.42.3-934efe4b855e`，Codex配置不变；无需为文档同步切换或重启活连接。Desktop欢迎页问题继续独立保留。其他电脑填写自己的已核实路径，不原样套用本机目录。
 
 先准备并核对私有 patch，安装版 CLI 的一次标准输入调用格式如下；不要重复发送同一业务任务：
 

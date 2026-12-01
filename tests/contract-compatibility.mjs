@@ -2,6 +2,17 @@
 // The complete main 0.38 contract fingerprint is independently checked in resident-mcp.test.
 export function withoutResidentExtension(schema){
  const p=schema?.properties;if(!p)return schema;
+ // Historical draft-2020-12 exports predate the provider-compatible tuple spelling.
+ if(p.expectedCall && p.expectedCallOrder){
+  p.expectedCall.items=false;
+  p.expectedCall.description='task_inspect 目标调用的完整 raw 数组，保留原名称、原备注。';
+ }
+ // Only the 0.43 STRUCT action/conditional initializer extension is projected.
+ // Runtime old-action requiredness is tested separately; output is never projected.
+ if(p.action?.enum?.includes('add-struct-field')&&p.initializer&&p.expectedResidentVersion){
+  p.action.enum=p.action.enum.filter(x=>x!=='add-struct-field');delete p.expectedResidentVersion;
+  schema.required.push('initializer');
+ }
  if(p.sessionMode&&p.projectPath&&p.requestId)delete p.sessionMode;
  if(p.expectedResidentVersion&&((p.expectedHash&&p.declaration)||(p.projectId&&p.offset&&p.limit&&!p.query)))delete p.expectedResidentVersion;
  if(p.expectedResidentVersion&&p.requestId&&p.projectId&&p.applicationId&&p.targetKind&&Object.keys(p).length===5)delete p.expectedResidentVersion;

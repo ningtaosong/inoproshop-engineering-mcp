@@ -1,0 +1,101 @@
+[
+  {
+    "source": "TYPE ST_Config : STRUCT (*注释*) A : BOOL; END_STRUCT END_TYPE",
+    "name": "Ready",
+    "type": "BOOL",
+    "insertion": {
+      "startOffset": 41,
+      "endOffset": 41,
+      "text": " Ready : BOOL; "
+    },
+    "expected": "TYPE ST_Config : STRUCT (*注释*) A : BOOL;  Ready : BOOL; END_STRUCT END_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config : STRUCT (*注释*) A : BOOL; END_STRUCT END_TYPE",
+    "name": "Ready",
+    "type": "DINT",
+    "insertion": {
+      "startOffset": 41,
+      "endOffset": 41,
+      "text": " Ready : DINT; "
+    },
+    "expected": "TYPE ST_Config : STRUCT (*注释*) A : BOOL;  Ready : DINT; END_STRUCT END_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config : STRUCT (*注释*) A : BOOL; END_STRUCT END_TYPE",
+    "name": "Ready",
+    "type": "TIME",
+    "insertion": {
+      "startOffset": 41,
+      "endOffset": 41,
+      "text": " Ready : TIME; "
+    },
+    "expected": "TYPE ST_Config : STRUCT (*注释*) A : BOOL;  Ready : TIME; END_STRUCT END_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config :\r\nSTRUCT\r\n\tA : DINT := (*中文😀*) 7;\r\nEND_STRUCT\r\nEND_TYPE",
+    "name": "Ready",
+    "type": "BOOL",
+    "insertion": {
+      "startOffset": 49,
+      "endOffset": 49,
+      "text": "\tReady : BOOL;\n"
+    },
+    "expected": "TYPE ST_Config :\r\nSTRUCT\r\n\tA : DINT := (*中文😀*) 7;\r\n\tReady : BOOL;\r\nEND_STRUCT\r\nEND_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config :\r\nSTRUCT\r\n\tA : DINT := (*中文😀*) 7;\r\nEND_STRUCT\r\nEND_TYPE",
+    "name": "Ready",
+    "type": "DINT",
+    "insertion": {
+      "startOffset": 49,
+      "endOffset": 49,
+      "text": "\tReady : DINT;\n"
+    },
+    "expected": "TYPE ST_Config :\r\nSTRUCT\r\n\tA : DINT := (*中文😀*) 7;\r\n\tReady : DINT;\r\nEND_STRUCT\r\nEND_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config :\r\nSTRUCT\r\n\tA : DINT := (*中文😀*) 7;\r\nEND_STRUCT\r\nEND_TYPE",
+    "name": "Ready",
+    "type": "TIME",
+    "insertion": {
+      "startOffset": 49,
+      "endOffset": 49,
+      "text": "\tReady : TIME;\n"
+    },
+    "expected": "TYPE ST_Config :\r\nSTRUCT\r\n\tA : DINT := (*中文😀*) 7;\r\n\tReady : TIME;\r\nEND_STRUCT\r\nEND_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config :\nSTRUCT\n    A : TIME := T#5s; // 中文\n    B : BOOL;\nEND_STRUCT\nEND_TYPE",
+    "name": "Ready",
+    "type": "BOOL",
+    "insertion": {
+      "startOffset": 66,
+      "endOffset": 66,
+      "text": "    Ready : BOOL;\n"
+    },
+    "expected": "TYPE ST_Config :\nSTRUCT\n    A : TIME := T#5s; // 中文\n    B : BOOL;\n    Ready : BOOL;\nEND_STRUCT\nEND_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config :\nSTRUCT\n    A : TIME := T#5s; // 中文\n    B : BOOL;\nEND_STRUCT\nEND_TYPE",
+    "name": "Ready",
+    "type": "DINT",
+    "insertion": {
+      "startOffset": 66,
+      "endOffset": 66,
+      "text": "    Ready : DINT;\n"
+    },
+    "expected": "TYPE ST_Config :\nSTRUCT\n    A : TIME := T#5s; // 中文\n    B : BOOL;\n    Ready : DINT;\nEND_STRUCT\nEND_TYPE"
+  },
+  {
+    "source": "TYPE ST_Config :\nSTRUCT\n    A : TIME := T#5s; // 中文\n    B : BOOL;\nEND_STRUCT\nEND_TYPE",
+    "name": "Ready",
+    "type": "TIME",
+    "insertion": {
+      "startOffset": 66,
+      "endOffset": 66,
+      "text": "    Ready : TIME;\n"
+    },
+    "expected": "TYPE ST_Config :\nSTRUCT\n    A : TIME := T#5s; // 中文\n    B : BOOL;\n    Ready : TIME;\nEND_STRUCT\nEND_TYPE"
+  }
+]

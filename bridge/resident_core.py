@@ -253,6 +253,11 @@ class NativeProjectAdapter(object):
         self.attempts['replace']+=1
         item.textual_implementation.replace(value)
 
+    def replace_struct_declaration(self,oid,value):
+        self._owned()
+        self.attempts['replace']+=1
+        self.objects[oid].textual_declaration.replace(value)
+
     def build_context(self,state):
         """Additional public evidence, only for build. Never configure devices."""
         self._owned();children={};devices={}
@@ -336,9 +341,108 @@ def supported_st_parts(parts):
     # Keep the original list in evidence/versioning; only classify these known sets.
     return isinstance(parts,list) and (parts==[ST] or parts==[VAR_DECL,ST] or parts==[ST,VAR_DECL])
 
+def struct_field_name(name):
+    if not isinstance(name,string_types) or not re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,62}\Z',name) or '__' in name:raise Rejection('Invalid field name')
+    reserved=set(u"""ACTION END_ACTION PROGRAM END_PROGRAM FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK
+ METHOD PROPERTY GET SET INTERFACE NAMESPACE END_NAMESPACE EXTENDS IMPLEMENTS
+ PUBLIC PRIVATE PROTECTED INTERNAL ABSTRACT FINAL OVERRIDE
+ VAR END_VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_INOUT VAR_GLOBAL VAR_EXTERNAL VAR_ACCESS
+ VAR_TEMP VAR_STAT VAR_INST VAR_CONFIG CONSTANT RETAIN PERSISTENT NON_RETAIN AT
+ TYPE END_TYPE STRUCT END_STRUCT UNION END_UNION ARRAY OF ENUM
+ IF THEN ELSIF ELSE END_IF CASE END_CASE FOR FROM TO BY DO END_FOR
+ WHILE END_WHILE REPEAT UNTIL END_REPEAT EXIT CONTINUE RETURN WITH
+ AND OR XOR NOT MOD DIV MUL AND_THEN OR_ELSE
+ TRUE FALSE NULL THIS SUPER REF REFERENCE POINTER
+ BOOL BYTE WORD DWORD LWORD SINT INT DINT LINT USINT UINT UDINT ULINT
+ REAL LREAL T TIME LTIME DATE LDATE TIME_OF_DAY TOD LTOD DATE_AND_TIME DT LDT
+ STRING WSTRING CHAR WCHAR BIT
+ ANY ANY_BIT ANY_INT ANY_NUM ANY_REAL ANY_STRING ANY_DATE ANY_DERIVED
+ ANY_ELEMENTARY ANY_MAGNITUDE ANY_SIGNED ANY_DURATION ANY_CHARS
+ CHAR_TO TO_CHAR WCHAR_TO TO_WCHAR ATAN2 USING CLASS
+ READ_ONLY READ_WRITE PARAMS""".split())
+    operators=set(u"""ADD SUB MUL DIV MOD MOVE INDEXOF SIZEOF XSIZEOF
+ AND OR XOR NOT AND_THEN OR_ELSE SHL SHR ROL ROR
+ SEL MAX MIN LIMIT MUX GT LT LE GE EQ NE ADR BITADR CAL
+ TRUNC TRUNC_INT ABS SQRT LN LOG EXP EXPT SIN ASIN COS ACOS TAN ATAN
+ TEST_AND_SET INI""".split())
+    types=set(u"""BIT BOOL BYTE WORD DWORD LWORD SINT INT DINT LINT USINT UINT UDINT ULINT
+ REAL LREAL TIME LTIME DATE LDATE TOD LTOD DT LDT STRING WSTRING""".split())
+    upper=name.upper()
+    conversion=(upper.startswith('TO_') and upper[3:] in types.union(['DATE_AND_TIME','TIME_OF_DAY'])) or any(upper.startswith(t+'_TO_') and upper[len(t)+4:] in types for t in types)
+    if upper in reserved or upper in operators or conversion:raise Rejection('Reserved field name')
+
+
+STRUCT='2db5746d-d284-4425-9f7f-2663a34b0ebc'
+def struct_code(source):
+    # Preserve offsets/newlines when masking comments. Strings/attributes are not scalar fields.
+    chars=list(source);i=0
+    while i<len(source):
+        start=i;pair=source[i:i+2]
+        if pair=='//':
+            i+=2
+            while i<len(source) and source[i]!='\n':i+=1
+        elif pair=='(*':
+            i+=2;depth=1
+            while i<len(source) and depth:
+                part=source[i:i+2]
+                if part=='(*':depth+=1;i+=2
+                elif part=='*)':depth-=1;i+=2
+                else:i+=1
+            if depth:raise Rejection('Unclosed structure comment')
+        elif pair=='*)':raise Rejection('Unmatched structure comment')
+        else:i+=1;continue
+        for j in range(start,i):
+            if chars[j]!='\n':chars[j]=' '
+    return u''.join(chars)
+
+def struct_fields(raw,name):
+    source=source_text(raw).replace('\r\n','\n').replace('\r','\n');code=struct_code(source)
+    match=re.match(r'\s*TYPE\s+'+re.escape(name)+r'\s*:\s*STRUCT\s+(.+?)\s*END_STRUCT\s+END_TYPE\s*\Z',code,re.I|re.S)
+    if not match:raise Rejection('Complete nonempty ordinary STRUCT required')
+    rows=match.group(1).split(';');seen=set();first=None;offset=match.start(1)
+    if rows[-1].strip() or len(rows)<2:raise Rejection('Missing field delimiter')
+    for row in rows[:-1]:
+        field=re.match(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(BOOL|DINT|TIME)\s*(?::=\s*(.+?))?\s*\Z',row,re.I|re.S)
+        if not field or field.group(1).lower() in seen:raise Rejection('Duplicate or unsupported existing field')
+        struct_field_name(field.group(1));seen.add(field.group(1).lower())
+        if first is None:first=offset+field.start(1)
+        offset+=len(row)+1
+        value=field.group(3);typ=field.group(2).upper()
+        if value is not None:
+            if typ=='BOOL':valid=value.upper() in ('TRUE','FALSE')
+            elif typ=='DINT':valid=bool(re.match(r'(?:0|[1-9][0-9]*|-[1-9][0-9]*)\Z',value)) and -2147483648<=int(value)<=2147483647
+            else:
+                lit=re.match(r'T#(0|[1-9][0-9]*)(ms|s)\Z',value,re.I)
+                valid=bool(lit) and int(lit.group(1))*(1000 if lit.group(2).lower()=='s' else 1)<=60000
+            if not valid:raise Rejection('Unsupported existing scalar initializer')
+    return source,code,seen,first
+
+def plan_struct_field(obj,args):
+    if obj['objectType']!='structure' or args.get('action')!='add-struct-field' or args.get('type') not in ('BOOL','DINT','TIME') or any(k in args for k in ('initializer','section','expectedOldInitializer','expectedOldType','memberName','typeObjectId','expectedTypeHash','declaration','implementation')):raise Rejection('Only uninitialized scalar field addition supported')
+    name=args['name'];struct_field_name(name)
+    raw=obj['declaration'];source,code,seen,first=struct_fields(raw,obj['path'][-1])
+    if name.lower() in seen or name.lower()==obj['path'][-1].lower():raise Rejection('Field already exists or conflicts with DUT name')
+    close=re.search(r'\bEND_STRUCT\s+END_TYPE\s*\Z',code,re.I).start()
+    line=source.rfind('\n',0,close)+1;own_line=bool(re.match(r'^[ \t]*\Z',source[line:close]))
+    at=line if own_line else close
+    first_line=source.rfind('\n',0,first)+1;indent=source[first_line:first]
+    if not re.match(r'^[ \t]*\Z',indent):indent=u'    '
+    added=(indent+name+u' : '+args['type']+u';\n') if own_line else (u' '+name+u' : '+args['type']+u'; ')
+    # .NET offsets are UTF-16; raw surroundings remain exact, including CRLF and comments.
+    prefix=source[:at];index=0;consumed=0
+    while consumed<len(prefix):
+        index+=2 if raw[index:index+2]==u'\r\n' else 1;consumed+=1
+    if raw[:index].replace('\r\n','\n').replace('\r','\n')!=prefix:raise Rejection('Raw insertion boundary changed')
+    endings=re.findall(r'\r\n|\r|\n',raw[:index]);newline=endings[-1] if endings else u'\n'
+    offset=len(prefix.encode('utf-16-le'))//2
+    return raw[:index]+added.replace(u'\n',newline)+raw[index:],dict(startOffset=offset,endOffset=offset,text=added)
+
 def object_data(state,oid,aid):
     row=state['nodes'].get(oid)
     if row is None or row['applicationId']!=aid or row['parentId']!=aid:raise Rejection('Only exact Application-root objects supported')
+    if row['nativeTypeId']==STRUCT and row['implementation'] is None and row['embeddedObjectTypes']==[] and not any(x['parentId']==oid for x in state['nodes'].values()):
+        struct_fields(row['declaration'],row['path'][-1])
+        return dict(objectId=oid,applicationId=aid,path=row['path'],nativeTypeId=row['nativeTypeId'],embeddedObjectTypes=[],language='ST',objectType='structure',hasImplementation=False,declaration=row['declaration'],implementation='',contentHash=digest([row['declaration'].replace('\r\n','\n').replace('\r','\n'),'']))
     if row['nativeTypeId']!=POU or not supported_st_parts(row['embeddedObjectTypes']) or row['declaration'] is None or row['implementation'] is None:raise Rejection('Native ST POU evidence missing')
     if any(x['parentId']==oid for x in state['nodes'].values()):raise Rejection('POU with child objects not supported')
     m=re.match(r'^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b',row['declaration'],re.I)
@@ -462,7 +566,7 @@ class ResidentSession(object):
         dispatched=False;save_attempts=0;before=None;phase='admission'
         try:
             command=request['command'];args=request['args']
-            if command not in ('inspect','list','read','change','build'):raise Rejection('Tool not adapted to resident mode')
+            if command not in ('inspect','list','read','change','add_struct_field','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -487,25 +591,36 @@ class ResidentSession(object):
                 if offset and not args.get('expectedResidentVersion'):raise Rejection('Resident continuation requires expectedResidentVersion')
                 selected=rows[offset:offset+limit]
                 data.update(objects=[dict((k,v) for k,v in r.items() if k not in ('declaration','implementation')) for r in selected],total=len(rows),complete=True,nextOffset=offset+len(selected) if offset+len(selected)<len(rows) else None,excluded=excluded)
-            if command in ('read','change'):
+            if command in ('read','change','add_struct_field'):
                 obj=object_data(before,args['objectId'],aid);data.update(obj)
-            if command=='change':
-                if args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
+            if command in ('change','add_struct_field'):
+                insertion=None
+                if command=='add_struct_field':
+                    if args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk:raise Rejection('Structure project or disk version changed')
+                    planned,insertion=plan_struct_field(obj,args)
+                elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
                 if args.get('expectedResidentVersion')!=version or args.get('expectedHash')!=obj['contentHash']:raise Rejection('Current memory or disk differs; reread before deciding')
                 self.publish('checkpoint.json',dict(request=request,state=before,diskHash=disk,residentVersion=version))
                 again=self.adapter.snapshot()
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
                 if dependencies(again)!=deps or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
-                if args['implementation']==obj['implementation']:
+                if command=='change' and args['implementation']==obj['implementation']:
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
-                    expected=copy.deepcopy(deps);expected['nodes'][args['objectId']]['implementation']=args['implementation']
-                    self.publish('dispatch.json',dict(operationId=request['operationId'],requestId=request['requestId'],action='replace-implementation'))
+                    expected=copy.deepcopy(deps)
+                    action='add-struct-field' if insertion else 'replace-implementation'
+                    if insertion:expected['nodes'][args['objectId']]['declaration']=planned
+                    else:expected['nodes'][args['objectId']]['implementation']=args['implementation']
+                    dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
+                    if insertion:dispatch['insertion']=insertion
+                    self.publish('dispatch.json',dispatch)
                     self.admission()
                     if self.disk_hash()!=disk:raise Conflict('Disk changed at final dispatch gate')
-                    dispatched=True;phase='replace-implementation';self.adapter.replace_implementation(args['objectId'],args['implementation'])
+                    dispatched=True;phase=action
+                    if insertion:self.adapter.replace_struct_declaration(args['objectId'],planned)
+                    else:self.adapter.replace_implementation(args['objectId'],args['implementation'])
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
                     check=dict(equal=expected==actual,expected=expected,actual=actual)

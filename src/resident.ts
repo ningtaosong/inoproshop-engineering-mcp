@@ -11,6 +11,7 @@ import type {BridgeRequest,Config} from './adapter.js';
 import {verifyResidentBuild} from './resident-build.js';
 import {residentDisk} from './resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization,verifyWrittenState,verifyAutomaticSave} from './resident-save.js';
+import {STRUCT_NATIVE,structFields} from './struct-field.js';
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
 export const residentHash=(v:unknown)=>digest(stable(v));
@@ -38,6 +39,10 @@ const ST_PART='3b83b776-fb25-43b8-99f2-3c507c9143fc',VAR_DECL_PART='a9ed5b7e-75c
 const supportedStParts=(parts:unknown)=>equal(parts,[ST_PART])||equal(parts,[VAR_DECL_PART,ST_PART])||equal(parts,[ST_PART,VAR_DECL_PART]);
 export function residentObject(state:any,oid:string,aid:string){
  const r=state.nodes[oid];
+ if(r?.applicationId===aid&&r.parentId===aid&&state.applications.includes(aid)&&r.nativeTypeId===STRUCT_NATIVE&&typeof r.declaration==='string'&&r.implementation===null&&r.embeddedObjectTypes.length===0&&!Object.values<any>(state.nodes).some(n=>n.parentId===oid)){
+  structFields(r.declaration,r.path.at(-1));
+  return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,language:'ST',objectType:'structure',hasImplementation:false,declaration:r.declaration,implementation:'',contentHash:codeHash(r.declaration,'')};
+ }
  if(!r||r.applicationId!==aid||r.parentId!==aid||!state.applications.includes(aid)||r.nativeTypeId!=='6f9dac99-8de1-4efc-8465-68ac443b7d08'||!supportedStParts(r.embeddedObjectTypes)||typeof r.declaration!=='string'||typeof r.implementation!=='string'||Object.values<any>(state.nodes).some(n=>n.parentId===oid))throw Error('Not a supported root ST POU');
  const m=/^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(r.declaration);if(!m||m[2].toLowerCase()!==r.path.at(-1).toLowerCase())throw Error('POU declaration/name differs');
  return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,language:'ST',objectType:m[1].toUpperCase()==='FUNCTION_BLOCK'?'function_block':'st_pou',hasImplementation:true,declaration:r.declaration,implementation:r.implementation,contentHash:codeHash(r.declaration,r.implementation)};
@@ -48,7 +53,7 @@ export async function verifyResidentCompletion(request:any,result:Reply,director
  const data=result.data as any,e=data?.residentEvidence,completed=await readJson(path.join(directory,'completed.json'));
  if(result.operationId!==request.operationId||result.requestId!==request.requestId||e?.requestHash!==residentHash(request)||e?.launchId!==request.launchId||e?.sequence!==request.sequence||!equal(e?.processIdentity,{pid:identity.pid,startId:identity.startId})||e?.requestCompleted!==true||e?.ideExitRequested!==false||!equal(completed,{launchId:request.launchId,sequence:request.sequence,processIdentity:e.processIdentity,requestHash:e.requestHash,resultHash:residentHash(result)}))throw Error('Resident completion/request/instance binding differs');
  if(result.status!=='succeeded'){if(data?.recoverableRejection===true&&(result.status!=='conflict'||data.firstError?.dispatched!==false||data.secondaryErrors?.length!==0||await readJson(path.join(directory,'dispatch.json'))))throw Error('Unproven zero-dispatch rejection');return;}
- const ownSave=request.command==='change'&&request.savePolicy===SAVE_POLICY&&data.memoryModified===true;
+ const ownSave=['change','add_struct_field'].includes(request.command)&&request.savePolicy===SAVE_POLICY&&data.memoryModified===true;
  if(data.saved!==ownSave||data.saveCalls!==(ownSave?1:0)||data.closed!==false||data.reopened!==false||['closeCalls','exitCalls'].some(k=>data[k]!==0)||data.compileCalls!==(request.command==='build'?1:0)||data.sessionMode!=='resident')throw Error('Resident lifecycle evidence differs');
 }
 export async function verifyResidentResult(request:any,result:Reply,directory:string,identity:ProcessIdentity) {
@@ -59,9 +64,12 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  if(before.diskHash!==request.diskHash)throw Error('Disk changed between dispatch and native read');
  let final=before.state,finalDeps=deps,finalDisk=before.diskHash;
  if(request.command==='build'){final=await verifyResidentBuild(request,data,directory,before,version);finalDeps=residentDependencies(final);}
+ if(request.command==='add_struct_field'){
+  const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
+ }
  if(request.command==='change'){
   const a=request.args,target=deps.nodes[a.objectId];
-  if(!target||a.expectedResidentVersion!==version||codeHash(target.declaration,target.implementation)!==a.expectedHash||a.declaration!==target.declaration||typeof a.implementation!=='string')throw Error('Change preconditions differ');
+  if(!target||!residentObject(before.state,a.objectId,a.applicationId).hasImplementation||a.expectedResidentVersion!==version||codeHash(target.declaration,target.implementation)!==a.expectedHash||a.declaration!==target.declaration||typeof a.implementation!=='string')throw Error('Change preconditions differ');
   if(a.implementation===target.implementation){
    const [checkpoint,pre,noop,dispatch,saveCall]=await Promise.all(['checkpoint','predispatch','no-op','dispatch','save-call'].map(n=>readJson(path.join(directory,n+'.json'))));
    if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||pre.diskHash!==before.diskHash||!equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||saveCall||data.noOp!==true||data.memoryModified!==false||data.persistedToProject!==false)throw Error('No-op evidence differs');
@@ -73,7 +81,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  const applications=before.state.applications.map((id:string)=>({applicationId:id,path:before.state.nodes[id].path}));
  const aid=request.args.applicationId??(applications.length===1?applications[0].applicationId:undefined);
  if(!aid||data.applicationId!==aid||!equal(data.applications,applications))throw Error('Application identity differs');
- if(['read','change'].includes(request.command)){const obj=residentObject(final,request.args.objectId,aid);for(const [k,v] of Object.entries(obj))if(!equal(data[k],v))throw Error('Object result differs: '+k);}
+ if(['read','change','add_struct_field'].includes(request.command)){const obj=residentObject(final,request.args.objectId,aid);for(const [k,v] of Object.entries(obj))if(!equal(data[k],v))throw Error('Object result differs: '+k);}
  if(request.command==='list'){
   const rows:any[]=[],excluded:any[]=[];for(const id of Object.keys(before.state.nodes).sort()){const r=before.state.nodes[id];if(r.applicationId!==aid)continue;try{rows.push(residentObject(before.state,id,aid));}catch{excluded.push({objectId:id,path:r.path});}}
   if(!Array.isArray(data.excluded)||!equal(data.excluded.map((r:any)=>({objectId:r.objectId,path:r.path})),excluded)||data.excluded.some((r:any)=>typeof r.reason!=='string'||!r.reason))throw Error('Excluded object coverage differs');
@@ -101,7 +109,14 @@ export class ResidentChannel {
   // Retain child/ownership: a normal exit permits lease release only during
   // server shutdown, never batch fallback, relaunch or cross-service takeover.
  }
- private async live(){if(this.failure)throw this.failure;if(this.exited||!this.child?.pid||!this.identity)throw new DomainError('unknown','RESIDENT_INSTANCE_LOST','原IDE实例无法确认；不重开或重放');const p=await(this.hooks.probe??probeProcess)(this.child.pid);if(p.state!=='running'||!sameProcess(p.identity,this.identity))throw new DomainError('unknown','RESIDENT_INSTANCE_CHANGED','原IDE创建身份或运行状态不符');}
+ private async live(){
+  if(this.failure)throw this.failure;
+  if(this.exited||!this.child?.pid||!this.identity)throw new DomainError('unknown','RESIDENT_INSTANCE_LOST','原IDE实例无法确认；不重开或重放');
+  const p=await(this.hooks.probe??probeProcess)(this.child.pid);
+  // A process event can arrive while the independent identity probe awaits.
+  if(this.failure)throw this.failure;
+  if(this.exited||p.state!=='running'||!sameProcess(p.identity,this.identity))throw new DomainError('unknown','RESIDENT_INSTANCE_CHANGED','原IDE创建身份或运行状态不符');
+ }
  private async wait(file:string,deadline:number,tick?:()=>Promise<void>){for(;;){await this.live();const fail=await readJson(path.join(this.root!,'first-error.json'));if(fail)throw new DomainError('unknown','RESIDENT_NATIVE_ERROR',JSON.stringify(fail));const value=await readJson(file);if(value)return value;if(tick)await tick();if(await readJson(path.join(this.root!,'receiver-stopped.json')))throw new DomainError('unknown','RESIDENT_RECEIVER_STOPPED','原接收器已停止，保留现场');if(Date.now()>=deadline)throw new DomainError('unknown','RESIDENT_TIMEOUT','本次请求超时，停止派发；不关闭或重放');await new Promise(r=>setTimeout(r,50));}}
  private async launch(project:string){
   if(this.config.noUI)throw new DomainError('unsupported','RESIDENT_REQUIRES_UI','此原生主线程入口需要UI宿主；不自动降级');
@@ -149,11 +164,11 @@ export class ResidentChannel {
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
    if(fileIdentity!==this.originalFileId)throw new DomainError('conflict','RESIDENT_FILE_REPLACED','原工程文件身份跨请求变化，停止此会话');
    const envelope={...request,directory,launchId:this.launchId,sequence:++this.sequence,diskHash,fileIdentity,
-    ...(request.command==='change'?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};
+    ...(['change','add_struct_field'].includes(request.command)?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};
    await exclusiveJson(path.join(directory,'request.json'),envelope);await publishQueue(path.join(this.root!,'request-'+this.sequence+'.json'),envelope);
    let authorized=false;
    const authorize=async()=>{
-    if(request.command!=='change'||authorized)return;
+    if(!['change','add_struct_field'].includes(request.command)||authorized)return;
     const ready=await readJson(path.join(directory,'save-ready.json'));if(!ready)return;
     const written=await verifyWrittenState(envelope,directory);
     if(!equal(ready,saveReady(envelope,written)))throw Error('Save-ready binding differs');
@@ -180,6 +195,9 @@ export class ResidentChannel {
     await exclusiveJson(path.join(directory,'saved-channel-accepted.json'),{scheme:SAVE_POLICY,requestHash:residentHash(envelope),receiptHash:residentHash(result.data?.saveReceipt),beforeDisk:initialDisk,afterDisk:finalDisk});
    }else if(result.status==='succeeded'&&!equal(finalDisk,initialDisk))throw Error('File changed during read/no-op request');
    await exclusiveJson(path.join(directory,'service-verification.json'),{passed:true,launchId:this.launchId,sequence:this.sequence,requestHash:residentHash(envelope),resultHash:residentHash(result),processIdentity:this.identity,processState:'running',exitRequiredForRequest:false,diskHash:finalDisk.diskHash});
+   // Disk observation and evidence publication above are asynchronous. Reject
+   // an exit already observed before returning; do not wait for a future exit.
+   await this.live();
    if(saved)this.originalFileId=finalDisk.fileIdentity;
    if(result.status!=='succeeded'&&result.data?.recoverableRejection!==true)this.failure=new DomainError('unknown','RESIDENT_STOPPED','原请求未成功；此会话停止后续派发');return result;
   }catch(e:any){if(this.child){this.failure??=e;try{await exclusiveJson(path.join(this.root!,'stop.json'),{error:errorDetails(e),sequence:this.sequence,save:false,close:false});}catch{};}throw e instanceof DomainError?e:new DomainError('unknown','RESIDENT_EVIDENCE_ERROR',e.message);}
