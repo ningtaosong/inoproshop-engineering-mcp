@@ -1,10 +1,10 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.43.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.44.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
-默认project_open(sessionMode="resident")打开原文件并保持。object_list首查offset=0省略expectedResidentVersion；续页用该清单residentVersion。根普通ST POU或限定STRUCT写入前用object_read：expectedHash取其contentHash，expectedResidentVersion取其residentVersion；code_apply_change只改实现。excluded为未覆盖，内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit(action="add-struct-field")仅向完整非空根普通STRUCT新增单个无初值BOOL/DINT/TIME字段；已有字段也限这三类，name/type必填，initializer禁传。另绑定当前expectedSnapshot/expectedDiskHash；重复名、特殊声明、嵌套、数组或解析缺口拒绝。按可信边界插入，读回后自动保存并保持打开。
+默认project_open(sessionMode="resident")保持原工程打开。object_list首查offset=0省略版本，续页传清单residentVersion。写前object_read取contentHash/residentVersion作为expectedHash/expectedResidentVersion。code_apply_change只改实现。excluded为未覆盖；内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit另传该次读回的expectedSnapshot/expectedDiskHash。add-struct-field仅向完整非空根普通STRUCT新增一个无初值字段；新旧字段限BOOL/DINT/TIME，传name/type，禁传initializer。set-initializer仅改根无子对象普通ST POU的VAR或根普通GVL的VAR_GLOBAL中唯一BOOL/DINT/TIME单变量已有的显式字面初值，传name/initializer，不传section/type。重名、特殊声明、嵌套、数组及解析缺口拒绝。
 
 每次实际修改经严格读回后自动保存原路径，保存核实通过才成功，保持工程打开。保存提交当前工程全部未保存内容，不限目标对象。只读/相同内容不保存；不另要逐次保存确认。旧版本/编译失效，下次读取使用新版本；保存不明、外部磁盘变化或unknown立即停止，不重存、回滚或恢复旧请求。未提供手动接纳版本工具。
 
@@ -20,9 +20,9 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
 
 搜索只报告实际读取的区域、大小写设置、对象数、命中处数、分页及覆盖缺口；未给的信息明确未知，不从支持范围或默认配置补成本次事实，不把命中处数改成对象数。词元命中不是完整引用关系。全文逐句核对，不以随后承认未知抵消前文的确定断言。
 
-## S4a 变量级限定编辑
+## batch 变量级限定编辑
 
-普通 ST POU 的 VAR 局部变量及 Application 根 GVL 的 VAR_GLOBAL 普通变量，在新建单变量、补写缺失初值或替换已有显式初值时，优先使用 variable_edit。先按需查询变量、读取目标完整源码，取得当前 objectId、contentHash、工程 snapshot 和 diskHash；目标、旧值、作用域或解析覆盖不明时停止。服务会重新读取原生声明、计算最小差异；不要传旧变量表行号，也不要用 code_apply_change 冒充变量级编辑成功。仅 BOOL、DINT、TIME 的限定字面量；补写用 add-initializer：完整原文确认普通 VAR／根 VAR_GLOBAL 已有唯一单变量尚无显式初值，类型来自原声明，不传 type、旧值或成员参数；已有值即拒绝，旧 set-initializer 仍拒绝缺初值。显式 section=VAR_INPUT/VAR_OUTPUT 可补写普通原生ST FB已有唯一完整无修饰区的缺失初值，其他源码及子对象保持。不处理 Method／Property、联合、AT/RETAIN、别名、数组或聚合。修改后读回目标并真实编译、保存重开；比较仍只在明确要求时执行。其他已授权的源码修改仍可用现有工具；变量级能力不代表运行值写入或自动回滚。
+普通ST POU VAR或根GVL VAR_GLOBAL的新建、补写或替换初值优先用variable_edit。按需查变量、读全文取得objectId、contentHash、snapshot和diskHash；目标、旧值、作用域或覆盖不明即停。服务会重新读取原生声明、计算最小差异；不要传旧变量表行号，也不要用 code_apply_change 冒充变量级编辑成功。仅 BOOL、DINT、TIME 的限定字面量；补写用 add-initializer：完整原文确认普通 VAR／根 VAR_GLOBAL 已有唯一单变量尚无显式初值，类型来自原声明，不传 type、旧值或成员参数；已有值即拒绝，旧 set-initializer 仍拒绝缺初值。显式 section=VAR_INPUT/VAR_OUTPUT 可补写普通原生ST FB已有唯一完整无修饰区的缺失初值，其他源码及子对象保持。不处理 Method／Property、联合、AT/RETAIN、别名、数组或聚合。修改后读回目标并真实编译、保存重开；比较仍只在明确要求时执行。其他已授权的源码修改仍可用现有工具；变量级能力不代表运行值写入或自动回滚。
 
 用户明确要求普通 POU VAR 或 Application 根 GVL VAR_GLOBAL 的已有 BOOL／DINT／TIME 单变量同时改类型与显式初值时，先必要读取声明和相关调用；用 variable_edit 的 set-type 明确提供新 type、initializer，并绑定 expectedOldType、expectedOldInitializer 与当前对象/工程/磁盘版本。服务重读原文只改类型及初值，不转换旧值、不自动改使用位置或做语义引用分析。必要调用调整沿用原源码工具，真实编译失败时报告已写入内容与诊断，不擅自扩围或回滚；unknown 停止。VAR_INPUT／VAR_OUTPUT、成员、数组、特殊或缺初值声明不使用 set-type。
 普通 ST FUNCTION_BLOCK 已有且唯一的 VAR_INPUT 或 VAR_OUTPUT 声明块，也可对普通 BOOL／DINT／TIME 单变量使用 variable_edit 的 add 或 set-initializer；必须显式给出 section。新增前核对同一 FB 其他声明区及直接 Method／Property 名称，不凭同名或旧偏移推断目标区。缺失、重复、联合、特殊或解析不全时停止。输入初值在实例初始化时生效；调用显式传参会为该次调用赋值，不能把源码初值当作该调用或运行时实测值。省略 section 时继续使用旧 VAR／VAR_GLOBAL 范围；两种聚合成员动作均不接收 section。

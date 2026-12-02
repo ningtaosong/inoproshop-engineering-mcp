@@ -253,7 +253,7 @@ class NativeProjectAdapter(object):
         self.attempts['replace']+=1
         item.textual_implementation.replace(value)
 
-    def replace_struct_declaration(self,oid,value):
+    def replace_declaration(self,oid,value):
         self._owned()
         self.attempts['replace']+=1
         self.objects[oid].textual_declaration.replace(value)
@@ -440,9 +440,12 @@ def plan_struct_field(obj,args):
 def object_data(state,oid,aid):
     row=state['nodes'].get(oid)
     if row is None or row['applicationId']!=aid or row['parentId']!=aid:raise Rejection('Only exact Application-root objects supported')
-    if row['nativeTypeId']==STRUCT and row['implementation'] is None and row['embeddedObjectTypes']==[] and not any(x['parentId']==oid for x in state['nodes'].values()):
-        struct_fields(row['declaration'],row['path'][-1])
-        return dict(objectId=oid,applicationId=aid,path=row['path'],nativeTypeId=row['nativeTypeId'],embeddedObjectTypes=[],language='ST',objectType='structure',hasImplementation=False,declaration=row['declaration'],implementation='',contentHash=digest([row['declaration'].replace('\r\n','\n').replace('\r','\n'),'']))
+    if row['nativeTypeId'] in (STRUCT,'ffbfa93a-b94d-45fc-a329-229860183b1d') and isinstance(row['declaration'],string_types) and row['implementation'] is None and row['embeddedObjectTypes']==[] and not any(x['parentId']==oid for x in state['nodes'].values()):
+        structure=row['nativeTypeId']==STRUCT
+        if structure:struct_fields(row['declaration'],row['path'][-1])
+        elif aid not in state['applications'] or not row['path'] or not row['path'][-1] or row['path'][:-1]!=state['nodes'][aid]['path']:
+            raise Rejection('GVL path differs from its Application')
+        return dict(objectId=oid,applicationId=aid,path=row['path'],nativeTypeId=row['nativeTypeId'],embeddedObjectTypes=[],language='ST',objectType='structure' if structure else 'gvl',hasImplementation=False,declaration=row['declaration'],implementation='',contentHash=digest([row['declaration'].replace('\r\n','\n').replace('\r','\n'),'']))
     if row['nativeTypeId']!=POU or not supported_st_parts(row['embeddedObjectTypes']) or row['declaration'] is None or row['implementation'] is None:raise Rejection('Native ST POU evidence missing')
     if any(x['parentId']==oid for x in state['nodes'].values()):raise Rejection('POU with child objects not supported')
     m=re.match(r'^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b',row['declaration'],re.I)
@@ -566,7 +569,7 @@ class ResidentSession(object):
         dispatched=False;save_attempts=0;before=None;phase='admission'
         try:
             command=request['command'];args=request['args']
-            if command not in ('inspect','list','read','change','add_struct_field','build'):raise Rejection('Tool not adapted to resident mode')
+            if command not in ('inspect','list','read','change','add_struct_field','set_initializer','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -591,27 +594,40 @@ class ResidentSession(object):
                 if offset and not args.get('expectedResidentVersion'):raise Rejection('Resident continuation requires expectedResidentVersion')
                 selected=rows[offset:offset+limit]
                 data.update(objects=[dict((k,v) for k,v in r.items() if k not in ('declaration','implementation')) for r in selected],total=len(rows),complete=True,nextOffset=offset+len(selected) if offset+len(selected)<len(rows) else None,excluded=excluded)
-            if command in ('read','change','add_struct_field'):
+            if command in ('read','change','add_struct_field','set_initializer'):
                 obj=object_data(before,args['objectId'],aid);data.update(obj)
-            if command in ('change','add_struct_field'):
-                insertion=None
+            if command in ('change','add_struct_field','set_initializer'):
+                insertion=None;planned=None
                 if command=='add_struct_field':
                     if args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk:raise Rejection('Structure project or disk version changed')
                     planned,insertion=plan_struct_field(obj,args)
+                elif command=='set_initializer':
+                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or args.get('action')!='set-initializer'
+                        or any(k in args for k in ('section','type','expectedOldType','memberName','typeObjectId','expectedTypeHash'))
+                        or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
+                        raise Rejection('Initializer target or version differs')
+                    patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
+                    raw=obj['declaration'].encode('utf-16-le')
+                    if (type(start) not in int_types or start<0 or not old or new!=args['initializer']
+                        or args.get('expectedOldInitializer',old)!=old or raw[start*2:(start+len(old))*2]!=old.encode('utf-16-le')):
+                        raise Rejection('Native initializer span differs from plan')
+                    planned=(raw[:start*2]+new.encode('utf-16-le')+raw[(start+len(old))*2:]).decode('utf-16-le')
+                    if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
+                        raise Rejection('Native initializer result differs from the authorized declaration')
                 elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
                 if args.get('expectedResidentVersion')!=version or args.get('expectedHash')!=obj['contentHash']:raise Rejection('Current memory or disk differs; reread before deciding')
                 self.publish('checkpoint.json',dict(request=request,state=before,diskHash=disk,residentVersion=version))
                 again=self.adapter.snapshot()
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
                 if dependencies(again)!=deps or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
-                if command=='change' and args['implementation']==obj['implementation']:
+                if (command=='change' and args['implementation']==obj['implementation']) or (command=='set_initializer' and planned==obj['declaration']):
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action='add-struct-field' if insertion else 'replace-implementation'
-                    if insertion:expected['nodes'][args['objectId']]['declaration']=planned
+                    action={'add_struct_field':'add-struct-field','set_initializer':'set-initializer','change':'replace-implementation'}[command]
+                    if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     else:expected['nodes'][args['objectId']]['implementation']=args['implementation']
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
                     if insertion:dispatch['insertion']=insertion
@@ -619,7 +635,7 @@ class ResidentSession(object):
                     self.admission()
                     if self.disk_hash()!=disk:raise Conflict('Disk changed at final dispatch gate')
                     dispatched=True;phase=action
-                    if insertion:self.adapter.replace_struct_declaration(args['objectId'],planned)
+                    if planned is not None:self.adapter.replace_declaration(args['objectId'],planned)
                     else:self.adapter.replace_implementation(args['objectId'],args['implementation'])
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)

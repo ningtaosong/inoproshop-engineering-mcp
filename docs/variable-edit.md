@@ -1,6 +1,10 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
-0.43.0 已合入[常驻普通 STRUCT 新增字段](resident-struct-field-add.md)。`add-struct-field` 支持 Application 根下已有普通非空 STRUCT，新增一个无初值的 BOOL、DINT 或 TIME 字段，严格读回后自动保存原路径并保持工程打开。其他变量编辑动作仍限 batch，S4b 的其他范围见[路线图](../agent.md#当前路线与范围变更规则)。
+0.44.0 功能分支候选扩展了驻留工程的 `set-initializer`。在本服务打开的工程中，可修改 Application 根下无子对象的普通 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 的 VAR，或根 GVL 的 VAR_GLOBAL。变量须为唯一单变量声明，已有 BOOL、DINT 或 TIME 显式字面初值。示例：“把 GVL_Edit.Delay 的源码初值从 T#5s 改为 T#8s，保持打开。”
+
+Agent 从 `object_read` 取得对象、声明、内存、工程及磁盘版本。服务用登记的完整快照定位初值，IDE 在当前句柄重新核对版本与原文。两端按原始换行及 UTF-16 位置核对，只替换这一个字面量。读回通过后自动保存当前工程全部未保存内容；同值不保存，重复请求返回原结果，编译须明确请求。写前遇到歧义、修饰声明、缺初值或版本变化即拒绝。写后无法确认时冻结并保留现场。接口区、数组及聚合成员沿用原范围。此候选尚待真实 MCP 和 DSH 验收，公开安装包仍为 v0.43.5。
+
+0.43.0 已合入[常驻普通 STRUCT 新增字段](resident-struct-field-add.md)。`add-struct-field` 支持 Application 根下已有普通非空 STRUCT，新增一个无初值的 BOOL、DINT 或 TIME 字段，严格读回后自动保存原路径并保持工程打开。其他限定子项见[路线图](../agent.md#当前路线与范围变更规则)。
 
 已合并的0.38.0候选扩展 add-initializer：显式 section=VAR_INPUT／VAR_OUTPUT 时，仅给普通原生 ST FUNCTION_BLOCK 的唯一完整无修饰声明区补写已有 BOOL／DINT／TIME 单变量的缺失初值。原文及受支持 Method／Property／Get／Set 子树保全；缺证拒绝。旧动作及省略 section 的范围不变。见[设计与原失败](fb-interface-initializer-add.md)及[整合0.37.2后的独立复验](fb-interface-initializer-recheck-0380.md)。限定工程闭环通过；[合并、固定入口与连接](fb-interface-initializer-0380-merge.md)分别核对，不代表S4b全部完成。
 ## S4b 第三子阶段：基础类型与显式初值同步修改（0.26.0 已合并）
