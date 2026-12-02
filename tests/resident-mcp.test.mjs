@@ -36,16 +36,18 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
     await put('before.json',{state:before,diskHash:req.diskHash});
     const data={applications:[{applicationId:APP,path:['Application']}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
-    if(['change','add_struct_field'].includes(req.command)){
+    if(['change','add_struct_field','set_initializer'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
-      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation){
+      const patch=req.args.literalPatch;
+      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation||patch&&patch.before===patch.after){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':patch?'set-initializer':'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(patch){const raw=before.nodes[OBJ].declaration;n.state.nodes[OBJ].declaration=raw.slice(0,patch.start)+patch.after+raw.slice(patch.start+patch.before.length);}
+       else if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
        if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
        await put('after.json',{state:after,diskHash:req.diskHash});await put('verification.json',{equal:true,expected:actual,actual});
        if(n.beforeSave)await n.beforeSave(req);
@@ -100,7 +102,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
      if(n.fault==='false-pass')data.buildPassed=false;
      if(n.fault==='extra-build')data.compileCalls=2;
     }
-    if(['read','change','add_struct_field'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,OBJ,APP));
+    if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,OBJ,APP));
     if(req.command==='list'){const {declaration,implementation,...o}=residentObject(n.state,OBJ,APP);Object.assign(data,{objects:[o],total:1,complete:true,nextOffset:null,excluded:[{objectId:APP,path:['Application'],reason:'not a root POU'}]});}
     if(n.fault==='wrong-path')data.path=['wrong'];if(n.fault==='saved')data.saved=true;if(n.fault==='list-row')data.objects=[];if(n.fault==='embedded-mismatch')data.embeddedObjectTypes=[ST];
     data.residentEvidence={launchId:intent.launchId,sequence:req.sequence,processIdentity:{pid:identity.pid,startId:identity.startId},requestHash:hash(req),requestCompleted:true,ideExitRequested:false};
@@ -897,4 +899,56 @@ test('resident exit after completed response does not rewrite previous success',
  f.n.running=false;f.n.child.emit('exit',1,null);await f.channel.observe();
  assert.equal((await f.read()).status,'unknown');assert.deepEqual(await fs.readFile(file),raw);
  assert.equal(f.n.requests.length,2);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+
+const scalarCases=[['Active','BOOL','FALSE','TRUE'],['Count','DINT','7','-2147483648'],['Delay','TIME','T#3s','T#60000ms']];
+async function initializerFixture(t,gvl=false){
+ const f=await fixture(t),node=f.n.state.nodes[OBJ];
+ const decl=scalarCases.map(([name,type,old])=>'  '+name+' : '+type+' := '+old+';').join('\r\n');
+ node.declaration=(gvl?'VAR_GLOBAL':'PROGRAM Logic\r\nVAR')+'\r\n  (* 中文 😀 Count := 7; *)\r\n'+decl+'\r\nEND_VAR';
+ if(gvl)Object.assign(node,{nativeTypeId:'ffbfa93a-b94d-45fc-a329-229860183b1d',implementation:null,embeddedObjectTypes:[]});
+ f.set=(read,id,name,initializer,extra={})=>f.call('variable_edit',{...f.target,requestId:id,objectId:OBJ,action:'set-initializer',name,initializer,
+  expectedHash:read.data.contentHash,expectedResidentVersion:read.data.residentVersion,expectedSnapshot:read.data.snapshot,expectedDiskHash:read.data.diskHash,...extra});
+ return f;
+}
+for(const gvl of [false,true])test('resident initializer exact raw scalar edits, no-op, duplicate, explicit build '+(gvl?'GVL':'POU'),async t=>{
+ const f=await initializerFixture(t,gvl);let read=await f.read();const originalImpl=read.data.implementation;
+ assert.equal(read.data.objectType,gvl?'gvl':'st_pou');
+ for(const [name,type,old,value] of scalarCases){
+  const expected=read.data.declaration.replace(name+' : '+type+' := '+old,name+' : '+type+' := '+value);
+  const r=await f.set(read,name,name,value);assert.equal(r.status,'succeeded',JSON.stringify(r));assert.equal(r.data.declaration,expected);
+  assert.equal(r.data.implementation,originalImpl);assert.equal(r.data.saveCalls,1);assert.equal(r.data.compileCalls,0);
+  assert.equal(r.data.diskHash,digest(await fs.readFile(f.file)));assert.equal((await f.set(read,name,name,value)).operationId,r.operationId);
+  read=r; // Latest committed evidence may be another save rather than an object_read.
+ }
+ const noOp=await f.set(read,'same','Count','-2147483648');assert.equal(noOp.status,'succeeded',JSON.stringify(noOp));assert.equal(noOp.data.saveCalls,0);
+ const built=await f.call('project_build',{...f.target,requestId:'explicit',expectedResidentVersion:noOp.data.residentVersion});
+ assert.equal(built.status,'succeeded',JSON.stringify(built));assert.equal(built.data.compileCalls,1);
+ assert.equal((await f.set({...built,data:{...read.data,...built.data}},'after-build','Delay','T#60000ms')).data.noOp,true);
+ assert.equal(f.n.writes,3);assert.equal(f.n.saves,3);assert.equal(f.n.builds,1);assert.equal(f.n.launches,1);assert.equal(f.n.running,true);
+});
+test('resident initializer refuses ambiguous, unsupported, stale or absent source before modification',async t=>{
+ const f=await initializerFixture(t),node=f.n.state.nodes[OBJ];
+ for(const body of ['VAR x : DINT := 1; END_VAR VAR Other : BOOL; END_VAR','VAR x : DINT := 1; END_VAR VAR_INPUT X : BOOL; END_VAR','VAR RETAIN x : DINT := 1; END_VAR','VAR x,y : DINT := 1; END_VAR','VAR x AT %MD0 : DINT := 1; END_VAR','VAR x : DINT; END_VAR','VAR x : DINT := 1 END_VAR','VAR x : DINT := OTHER; END_VAR','VAR x : ARRAY[0..1] OF DINT := [1,2]; END_VAR']){
+  node.declaration='PROGRAM Logic\n'+body;const r=await f.set(await f.read(),randomUUID(),'x','2');assert.equal(r.status,'conflict',JSON.stringify(r));
+ }
+ node.declaration='PROGRAM Logic\nVAR x : DINT := 1; END_VAR';const read=await f.read();
+ for(const key of ['expectedResidentVersion','expectedSnapshot','expectedHash','expectedDiskHash'])assert.equal((await f.set(read,randomUUID(),'x','2',{[key]:'c'.repeat(64)})).status,'conflict');
+ node.implementation='(* manual edit *)';assert.equal((await f.set(read,'changed-memory','x','2')).status,'conflict');
+ const fresh=await f.read();await fs.appendFile(f.file,'external');assert.equal((await f.set(fresh,'changed-disk','x','2')).status,'conflict');
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+test('resident initializer rejects modified prior snapshot before issuing native request',async t=>{
+ const f=await initializerFixture(t),r=await f.read(),op=await f.service.store.operation(r.operationId);
+ const file=path.join(op.bridge.directory,'before.json'),image=await readJson(file);
+ image.state.nodes[OBJ].declaration+=' (* unrelated change *)';await fs.writeFile(file,JSON.stringify(image));
+ const count=f.n.requests.length,result=await f.set(r,'stale-source','Active','TRUE');
+ assert.equal(result.error.code,'INITIALIZER_SOURCE_CHANGED');assert.equal(f.n.requests.length,count);
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+for(const fault of ['struct-extra','save-throw','save-read-mismatch','save-receipt-missing'])test('resident initializer stops after unconfirmed change '+fault,async t=>{
+ const f=await initializerFixture(t,true),read=await f.read();f.n.fault=fault;
+ const r=await f.set(read,'fault','Delay','T#8s');assert.equal(r.status,'unknown',JSON.stringify(r));
+ assert.equal((await f.set(read,'fault','Delay','T#8s')).operationId,r.operationId);
+ assert.notEqual((await f.set(read,'again','Delay','T#8s')).status,'succeeded');assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='struct-extra'?0:1);
 });

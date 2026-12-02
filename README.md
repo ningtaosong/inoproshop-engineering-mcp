@@ -4,6 +4,8 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
+main 当前为 0.44.0 候选版，新增常驻工程中普通变量的显式初值修改，工具总数仍为 38 项。下方安装步骤对应已发布的 v0.43.5。
+
 [快速开始](#快速开始) · [自然语言示例](#直接用自然语言操作) · [38 项工具列表](#工具列表)
 
 <a id="已完成功能main"></a>
@@ -165,7 +167,9 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 
 ### 连续编辑时，什么时候会保存？
 
-显式以 `resident` 打开后，可以在同一工程中连续列出对象、读源码。写入范围限于两种操作：修改 Application 根节点下普通 ST 程序、函数或功能块的实现区，或给根节点下的普通非空 STRUCT 新增一个无初值的 BOOL、DINT 或 TIME 字段。每次实际修改经读回核对后**自动保存回原路径，并保持工程打开**。这次保存会提交工程当时的全部未保存内容，包括用户此前的手动修改。
+main 的 0.44.0 还支持在常驻工程中修改变量已有的 BOOL、DINT 或 TIME 显式初值。目标须是唯一的单变量声明，位于 Application 根下无子对象的普通 ST 程序、函数或功能块的 VAR，或根全局变量表的普通 VAR_GLOBAL。真实验收覆盖 PROGRAM 和根 GVL；FUNCTION 和 FUNCTION_BLOCK 的局部变量已有离线测试。[范围与验收](docs/resident-initializer-0440.md#整合候选的真实验收)
+
+显式以 `resident` 打开后，可以在同一工程中连续列出对象、读源码。v0.43.5 支持两种写入：修改 Application 根节点下普通 ST 程序、函数或功能块的实现区，或给根节点下的普通非空 STRUCT 新增一个无初值的 BOOL、DINT 或 TIME 字段。每次实际修改经读回核对后**自动保存回原路径，并保持工程打开**。这次保存会提交工程当时的全部未保存内容，包括用户此前的手动修改。
 
 只读、无修改或单独编译均不保存。驻留编译按明确请求在当前内存工程上执行，关闭工程及如何处理未保存内容由用户决定。其他工程工具使用默认的 `batch` 模式，部分写操作会保存并重开核对。批处理正常完成后会关闭自己的临时 IDE。
 
@@ -199,7 +203,7 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 | 源码与对象 | `code_apply_change` | 按已读版本修改指定对象的源码，驻留模式仅支持根级普通 ST 程序、函数或功能块的实现区。 |
 | 变量 | `variable_inspect` | 从源码定位变量声明、类型、显式初值及具名聚合初始化的直接成员。 |
 | 变量 | `variable_usages` | 查询指定声明在普通 ST 程序简单赋值中的静态用法，结果限于已检查且受支持的源码。 |
-| 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式仅可给根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。 |
+| 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式可为根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。main 的 0.44.0 还可修改限定普通变量已有的显式初值。 |
 | 库 | `library_catalog` | 查询本机已安装的库、版本和厂商。 |
 | 库 | `library_inspect` | 查看工程实际引用的库，分别读取占位符的默认声明、显式覆盖和当前有效解析。 |
 | 库 | `library_reference_add` | 将本机已安装库的指定版本添加为当前 Application 的直接引用。 |

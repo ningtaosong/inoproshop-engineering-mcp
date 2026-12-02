@@ -2,7 +2,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { evaluateIsolation,generatePlan,commitIsolation } from './isolation.js';
-import { canonical,digest,pathKey } from './storage.js';
+import { canonical,digest,pathKey,Store } from './storage.js';
+import {planLegacySaveOwner,commitLegacySaveOwner} from './legacy-save-owner.js';
 const [command='evaluate',...args]=process.argv.slice(2);
 const option=(key:string)=>{const i=args.indexOf('--'+key);return i>=0?args[i+1]:undefined;};
 const output=option('out');
@@ -26,7 +27,17 @@ try {
     else if(command==='plan') {
       const op=option('operation'),reason=option('reason');if(!op||!reason)throw Error('plan 必须提供 --operation 和 --reason');
       const value=await generatePlan(root,op,reason);result={schemaVersion:1,checksum:digest(canonical(value)),value};
-    } else throw Error('仅支持 evaluate、plan、commit；没有原工程恢复或重放命令');
+    } else if(command==='legacy-save-owner'){
+      const id=option('operation'),plan=option('historical-plan'),capture=option('capture-dir'),serviceArchive=option('service-archive');
+      if(!id||!plan||!capture||!serviceArchive)throw Error('需要 --operation、--historical-plan、--capture-dir 和 --service-archive');
+      const store=new Store(path.resolve(root)),op=await store.operation(id);
+      if(!op)throw Error('找不到指定原操作');
+      const sources={plan,capture,serviceArchive};
+      if(args.includes('--approve')){
+        const approved=option('approve');if(!approved)throw Error('--approve 需要独立复核的完整摘要');
+        result=await commitLegacySaveOwner(store,op,sources,approved);
+      }else result=await planLegacySaveOwner(store,op,sources);
+    } else throw Error('未知维护命令；没有原工程恢复或重放命令');
   }
   const text=JSON.stringify(result,null,2)+'\n';
   if(output)await fs.writeFile(path.resolve(output),text,{flag:'wx'});

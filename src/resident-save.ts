@@ -2,6 +2,7 @@ import path from 'node:path';
 import {readJson,codeHash} from './storage.js';
 import {residentHash,residentDependencies,residentVersion,residentObject} from './resident.js';
 import {buildStateView} from './resident-build.js';
+import {planResidentInitializer} from './variable-edit.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
 
 export const SAVE_POLICY='resident-confirmed-change-save-v1';
@@ -23,6 +24,10 @@ export async function verifyWrittenState(request:any,directory:string) {
   const plan=planStructField(object.declaration,object.path.at(-1),a);
   insertion={...plan.range,text:plan.after};action='add-struct-field';
   expected.nodes[a.objectId].declaration=applyStructInsertion(object.declaration,plan.declaration,insertion);
+ }else if(request.command==='set_initializer'){
+  const plan=planResidentInitializer(object,a);
+  if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
+  action='set-initializer';expected.nodes[a.objectId].declaration=plan.declaration;
  }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
   action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
  }else throw Error('Unsupported resident write');

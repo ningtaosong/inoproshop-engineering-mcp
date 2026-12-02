@@ -6,6 +6,17 @@ import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
 import {schemas,outputSchemas,VERSION} from '../dist/contracts.js';
 import {withoutResidentExtension} from './contract-compatibility.mjs';
+import {planResidentInitializer} from '../dist/variable-edit.js';
+
+for(const [header,objectType] of [['FUNCTION Sum : DINT','st_pou'],['FUNCTION_BLOCK Sum','function_block']])
+ test('resident initializer changes only the ordinary local of '+header,()=>{
+  const declaration=header+'\r\nVAR_INPUT\r\n Enabled : BOOL := TRUE;\r\nEND_VAR\r\nVAR\r\n x : DINT := 7; // 保留\r\nEND_VAR';
+  const obj={objectType,path:['Application','Sum'],declaration};
+  const edit={action:'set-initializer',name:'x',initializer:'8',expectedResidentVersion:'a'.repeat(64)};
+  assert.equal(planResidentInitializer(obj,edit).declaration,declaration.replace(':= 7',':= 8'));
+  assert.throws(()=>planResidentInitializer({...obj,declaration:declaration.replace('Enabled','X')},edit),/ambiguous/);
+  assert.throws(()=>planResidentInitializer(obj,{...edit,name:'Enabled',initializer:'FALSE'}),/not unique/);
+ });
 
 test('STRUCT extension preserves historical variable_edit projection and all output',async()=>{
  const main=JSON.parse(await readFile('tests/fixtures/resident-main-0380-contracts.json','utf8')).variableEdit;
@@ -20,7 +31,16 @@ test('field-add rejects legacy initializer arguments and missing resident versio
  const result=schemas.variable_edit.safeParse(request);assert.equal(result.success,false);
  assert.ok(result.error.issues.length>0);
 });
-test('resident descriptions explicitly expose only the limited field-add action',async()=>{
+test('resident scalar initializer uses the existing input fields and excludes interface and type changes',()=>{
+ const id='10000000-0000-4000-8000-000000000001',hash='a'.repeat(64);
+ const args={requestId:'set',projectId:id,applicationId:id,objectId:id,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:'set-initializer',name:'Active',initializer:'TRUE',expectedResidentVersion:hash};
+ assert.ok(schemas.variable_edit.safeParse(args).success);
+ for(const change of [{section:'VAR_INPUT',expectedOldInitializer:'FALSE'},{type:'BOOL'},{action:'add-initializer'},{literalPatch:{start:1}}])
+  assert.equal(schemas.variable_edit.safeParse({...args,...change}).success,false);
+ const {expectedResidentVersion,...batch}=args;
+ assert.ok(schemas.variable_edit.safeParse({...batch,section:'VAR_INPUT',expectedOldInitializer:'FALSE'}).success);
+});
+test('resident descriptions explicitly expose the limited field-add and initializer actions',async()=>{
  const server=await readFile('src/server.ts','utf8'),instructions=await readFile('instructions/inoproshop-workflow.md','utf8');
  assert.match(server,/add-struct-field/);assert.match(instructions,/add-struct-field/);
  for(const name of ['variable_usages','code_apply_change','project_build']){

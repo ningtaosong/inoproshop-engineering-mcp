@@ -1,6 +1,6 @@
 // S4a source planning only. The service re-reads native text before planning;
 // the bridge checks the same content, project and disk versions before writing.
-import {normalize,codeHash,canonical} from './storage.js';
+import {normalize,codeHash,canonical,digest} from './storage.js';
 import {propertyEvidence} from './properties.js';
 import {methodDeclarationMatches} from './contracts.js';
 import {lexSt} from './st-lex.js';
@@ -9,7 +9,7 @@ import {parseInitializerMembers} from './initializer-members.js';
 
 export type VariableType='BOOL'|'DINT'|'TIME';
 export type VariableSection='VAR_INPUT'|'VAR_OUTPUT';
-export type VariableEdit={action:'add'|'set-initializer'|'set-type'|'add-initializer';name:string;type?:VariableType;initializer:string;expectedOldInitializer?:string;expectedOldType?:VariableType;section?:VariableSection};
+export type VariableEdit={action:'add'|'set-initializer'|'set-type'|'add-initializer';name:string;type?:VariableType;initializer:string;expectedOldInitializer?:string;expectedOldType?:VariableType;section?:VariableSection;expectedResidentVersion?:string};
 export type MemberInitializerEdit={action:'set-member-initializer'|'add-member-initializer';name:string;memberName:string;initializer:string;expectedOldInitializer?:string};
 export const isMemberInitializerAction=(action:string)=>['set-member-initializer','add-member-initializer'].includes(action);
 const ident=/^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
@@ -85,6 +85,7 @@ export function checkedInitializer(type:VariableType,raw:string):string {
 }
 
 export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'function_block',objectName:string,edit:VariableEdit,directChildNames?:string[]){
+  const residentScalar=edit.action==='set-initializer'&&edit.expectedResidentVersion!==undefined;
   const source=normalize(declaration);
   checkVariableName(edit.name);
   if(edit.section&&(kind!=='function_block'||!['VAR_INPUT','VAR_OUTPUT'].includes(edit.section)))
@@ -106,13 +107,15 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
     // An explicit interface section must count every matching block, including
     // empty and modified ones. Otherwise a later unsupported block can hide a
     // duplicate while the first ordinary block is still writable.
-    if(!edit.section&&!['set-type','add-initializer'].includes(edit.action)&&modified)continue;
+    if(!residentScalar&&!edit.section&&!['set-type','add-initializer'].includes(edit.action)&&modified)continue;
     const stop=tokens.tokens.find((v,j)=>j>i&&(v.text.toUpperCase()==='END_VAR'||blockHead.has(v.text.toUpperCase())));
     if(edit.section&&(!stop||stop.text.toUpperCase()!=='END_VAR'))throw new Error('Declaration block boundary incomplete');
     if(stop?.text.toUpperCase()==='END_VAR')blocks.push({head:t.start,body:t.end,end:stop.start,unsupportedHeader:modified});
   }
   if(edit.section&&blocks.length!==1)throw new Error('Ambiguous or missing declaration block');
   if(edit.section&&blocks[0].unsupportedHeader)throw new Error('Unsupported declaration block modifier or attribute');
+  if(residentScalar&&(edit.section||blocks.length!==1||blocks[0].unsupportedHeader))
+    throw new Error('Resident initializer requires one ordinary VAR or VAR_GLOBAL block');
   if(edit.action==='set-type'){
     if(edit.section||kind==='gvl'&&section!=='VAR_GLOBAL'||kind!=='gvl'&&section!=='VAR')
       throw new Error('Type edit requires an ordinary VAR or root VAR_GLOBAL');
@@ -141,7 +144,7 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
   if(edit.section&&parsed.rows.some((r:any)=>r.category==='variable'&&r.section!==section&&r.name.toLowerCase()===edit.name.toLowerCase()))
     throw new Error('Variable name ambiguous across FB sections');
   const row=hits[0];
-  if(['set-type','add-initializer'].includes(edit.action)&&parsed.rows.some((r:any)=>r!==row&&r.category!=='comment'&&
+  if((residentScalar||['set-type','add-initializer'].includes(edit.action))&&parsed.rows.some((r:any)=>r!==row&&r.category!=='comment'&&
       r.name?.toLowerCase()===edit.name.toLowerCase()))
     throw new Error('Variable name ambiguous across declaration scopes or function return');
   if(edit.action==='add-initializer'){
@@ -184,6 +187,19 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
   const value=checkedInitializer(row.typeRaw.toUpperCase() as VariableType,edit.initializer);
   const start=row.initializerPosition.startOffset,end=row.initializerPosition.endOffset;
   return {declaration:source.slice(0,start)+value+source.slice(end),range:{startOffset:start,endOffset:end},before:old,after:value};
+}
+
+// Offsets sent to IronPython address UTF-16 units in the original native text.
+export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit){
+  const kind=obj.objectType;
+  if(kind!=='st_pou'&&kind!=='function_block'&&kind!=='gvl')throw Error('Ordinary root ST POU or GVL required');
+  if(edit.action!=='set-initializer'||!edit.expectedResidentVersion)throw Error('Current resident initializer request required');
+  const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit);
+  let start=0;
+  for(let i=0;i<plan.range.startOffset;i++)start+=raw.startsWith('\r\n',start)?2:1;
+  if(raw.slice(start,start+plan.before.length)!==plan.before)throw Error('Native initializer range differs');
+  const declaration=raw.slice(0,start)+plan.after+raw.slice(start+plan.before.length);
+  return {patch:{start,before:plan.before,after:plan.after,declarationHash:digest(declaration)},declaration};
 }
 
 // A member-table row is a locator, never a type assertion or a write offset.

@@ -2,6 +2,8 @@
 
 已发布 **v0.43.5 Windows 限定离线版，38 项工具**。常驻会话支持显式打开、必要的列举与读取、根普通 ST POU 实现区修改，以及[根普通 STRUCT 限定字段新增](resident-struct-field-add.md)。实际修改经读回后自动保存原路径并保持打开；按明确请求编译当前内存。其余工程工具沿用各自 batch 范围。桌面客户端的实际覆盖范围见[双桌面验收](desktop-release-acceptance-0435.md)。0.43.0 固定构建和 DSH 连接的原始归属见[当时的收尾说明](0430-merge-closeout.md)。
 
+main 的 0.44.0 候选版另支持在常驻工程中修改普通变量已有的 BOOL、DINT、TIME 显式初值。[限定范围与实测](resident-initializer-0440.md#整合候选的真实验收)
+
 以下2026-11-25基于main `b664e15e6ceaa83ecb36c313176a68db346c36be` 的工具分类按原时点保留；当前常驻边界以上述说明和[当前连续读改范围](resident-autosave.md)为准。功能入口见[README](../README.md#可以做什么)，使用方式见[简明指南](getting-started.md)，阶段细节见[路线图](../agent.md#2-路线与优先级)。
 
 ## 产品边界

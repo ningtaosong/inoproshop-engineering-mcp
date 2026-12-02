@@ -9,6 +9,7 @@ import {replySchema} from './contracts.js';
 import type {ReadPendingOperations} from './resident-reopen.js';
 import {residentPendingScope} from './resident-pending.js';
 import {earlyOpenCandidate,type EarlyOpenProof,type ContinuedOpen} from './resident-early-open.js';
+import {registeredSaveOwner} from './legacy-save-owner.js';
 
 interface File {path:string;key:string;realPath?:string;fileId?:string|null;missing?:boolean;[key:string]:unknown;}
 export interface PendingImpact {operationId:string;requestId:string;scope:'global'|'project';reason:string;projectId?:string;files:File[];basis?:string;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen;}
@@ -78,7 +79,8 @@ async function checkGone(pid:number,identity:any,probe:ProcessProbe) {
  if(now.state==='running'&&validProcessIdentity(now.identity,pid)&&now.identity.platform===identity.platform&&now.identity.host===identity.host&&!sameProcess(now.identity,identity))return;
  fail(now.state==='running'?'original process instance still active':'process absence unconfirmed');
 }
-async function scoped(store:Store,op:Operation,projects:Session[],context:PendingContext,readOperations:ReadPendingOperations):Promise<PendingImpact> {
+type OwnerRecheck=(latest:Operation[])=>Promise<void>;
+async function scoped(store:Store,op:Operation,projects:Session[],context:PendingContext,readOperations:ReadPendingOperations,rechecks:OwnerRecheck[]):Promise<PendingImpact> {
  const probe=context.probe??probeProcess;
  if(op.fingerprint!==digest(canonical({tool:op.tool,args:op.args})))fail('original request fingerprint mismatch');
  if(op.response&&(!replySchema.safeParse(op.response).success||op.response.status!==op.status||
@@ -86,7 +88,20 @@ async function scoped(store:Store,op:Operation,projects:Session[],context:Pendin
  if(!context.owned?.has(op.operationId)){
   const owner=await probe(op.ownerPid);
   if(owner.state!=='exited'){
-   const identity=(op as any).ownerIdentity;
+   let identity=op.ownerIdentity;
+   if(!Object.hasOwn(op,'ownerIdentity') && owner.state==='running' && op.tool==='project_save' && op.status==='unknown' && !op.resident){
+    const proof=await registeredSaveOwner(store,op);
+    if(proof){
+     if(!validProcessIdentity(owner.identity,op.ownerPid))fail('current service identity unconfirmed');
+     identity=proof.identity;
+     rechecks.push(async latest=>{
+      if(latest.filter(o=>o.requestId===op.requestId).length!==1)fail('original request identity became ambiguous');
+      const again=await registeredSaveOwner(store,op),now=await probe(op.ownerPid);
+      if(again?.receiptHash!==proof.receiptHash || now.state!=='running' || !sameProcess(now.identity,owner.identity))
+       fail('registered save owner or current process changed during assessment');
+     });
+    }
+   }
    if(!validProcessIdentity(identity,op.ownerPid)||owner.state!=='running'||sameProcess(identity,owner.identity)||
       identity.host!==owner.identity.host||identity.platform!==owner.identity.platform)fail('original service instance active or unconfirmed');
   }
@@ -179,11 +194,11 @@ async function assessPendingRecords(store:Store,context:PendingContext,originals
   const outsideScope=launchId===undefined?undefined:new Set(operations.filter(o=>!needed(o)).map(o=>o.operationId));
   return store.operations({phase:'compare',originals,outsideScope});
  };
- const covered=new Set(isolation.own.flatMap(e=>e.plan.operationIds)),impacts:PendingImpact[]=[];
+ const covered=new Set(isolation.own.flatMap(e=>e.plan.operationIds)),impacts:PendingImpact[]=[],rechecks:OwnerRecheck[]=[];
  for(const op of operations){
   if(op.operationId===context.exclude||covered.has(op.operationId)||!['running','unknown'].includes(op.status))continue;
   if(op.status==='running'&&context.running?.has(op.operationId))continue;
-  try {if(operations.filter(o=>o.requestId===op.requestId).length!==1)fail('original request identity ambiguous');impacts.push(await scoped(store,op,registry.projects,context,readOperations));}
+  try {if(operations.filter(o=>o.requestId===op.requestId).length!==1)fail('original request identity ambiguous');impacts.push(await scoped(store,op,registry.projects,context,readOperations,rechecks));}
   catch(e:any){impacts.push({operationId:op.operationId,requestId:op.requestId,scope:'global',reason:e.message??String(e),files:[]});}
  }
  // Unrelated accepted/completed calls may update the active pointer or add rows.
@@ -191,7 +206,8 @@ async function assessPendingRecords(store:Store,context:PendingContext,originals
  const current=await store.registry();
  const unresolved=(rows:Operation[])=>rows.filter(o=>o.operationId!==context.exclude&&!covered.has(o.operationId)&&
   (o.status==='unknown'||o.status==='running'&&!context.running?.has(o.operationId)));
- if(canonical(unresolved(await store.operations()))!==canonical(unresolved(operations)))fail('unresolved set changed during assessment');
+ const latest=await store.operations();
+ if(canonical(unresolved(latest))!==canonical(unresolved(operations)))fail('unresolved set changed during assessment');
  const binding=(s:Session)=>({projectId:s.projectId,sessionId:s.sessionId,sourcePath:s.sourcePath,workingPath:s.workingPath,storageMode:s.storageMode,editMode:s.editMode,directPath:s.directPath});
  for(const impact of impacts){
   const old=operations.find(o=>o.operationId===impact.operationId)!;
@@ -204,6 +220,7 @@ async function assessPendingRecords(store:Store,context:PendingContext,originals
   }
  }
  if(canonical(await isolationState(store))!==canonical(isolation))fail('isolation changed during assessment');
+ for(const recheck of rechecks)await recheck(latest);
  return {registry,operations,isolation,impacts,globalFrozen:impacts.some(i=>i.scope==='global')};
 }
 export async function targetFiles(paths:string[]) {

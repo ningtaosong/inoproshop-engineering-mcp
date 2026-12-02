@@ -132,7 +132,7 @@ async function envelope(p:string) {
   return r.value;
 }
 async function writeEnvelope(p:string,value:unknown){await atomicJson(p,{schemaVersion:1,checksum:digest(canonical(value)),value});}
-async function holdEvidence(plan:IsolationPlan) {
+export async function holdMaintenanceFiles(paths:string[]) {
   if(process.platform!=='win32')problem('MAINTENANCE_PLATFORM','当前维护提交仅实现在 Windows；其他平台不降级为无排他文件保护的提交');
   const script=fileURLToPath(new URL('../scripts/maintenance-read-lock.ps1',import.meta.url));
   const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-File',script],{windowsHide:true,stdio:['pipe','pipe','pipe']});
@@ -140,8 +140,6 @@ async function holdEvidence(plan:IsolationPlan) {
   const completion=new Promise<void>((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(new Error(error||'文件排他读取失败')));});
   // Observe failures while waiting for readiness too; no detached helper on a failed acquisition.
   completion.catch(()=>{});
-  const paths=[...new Set(plan.evidence.files.filter((f:any)=>!f.missing && f.path!==maintenanceGate &&
-    !f.path.includes(path.sep+'isolation-journal'+path.sep) && path.basename(f.path)!=='isolation-ledger.json').map((f:any)=>f.path))];
   child.stdin.write(JSON.stringify(paths)+'\n');
   let timer:ReturnType<typeof setTimeout>|undefined;
   try {
@@ -400,6 +398,20 @@ export async function generatePlan(root:string,operationId:string,reason:string)
     recoveryMissing:[a.ownershipBasis==='provisional-direct'?'原直接打开操作的可信终态及原结果身份核对':'原操作的可信终态及原结果身份核对',
       '原工程最终全文、对象集合、设备及任务配置证据','当前磁盘版本与文本快照、适用的完整编译证据；进程退出不足以恢复原工程']};
 }
+export async function withMaintenanceGate<T>(store:Store,planId:string,work:()=>Promise<T>) {
+  await fs.mkdir(path.dirname(maintenanceGate),{recursive:true});
+  let gate;
+  try{gate=await fs.open(maintenanceGate,'wx');}catch{problem('MAINTENANCE_EXCLUSIVE','未取得维护排他控制；保留原标记');}
+  try {
+    await gate!.writeFile(JSON.stringify({pid:process.pid,dataDir:store.root,planId}));await gate!.sync();
+    return await work();
+  } finally {
+    await gate!.close();
+    const owner=await readJson(maintenanceGate);
+    if(owner?.pid===process.pid&&owner?.planId===planId)await fs.unlink(maintenanceGate);
+    else problem('MAINTENANCE_EXCLUSIVE','维护标记归属改变，保留标记并全局冻结');
+  }
+}
 export async function commitIsolation(plan:IsolationPlan, hooks?:{afterStage?:(stage:string)=>Promise<void>}) {
   if(plan?.eligible===false)problem('PLAN_BLOCKED','计划不满足隔离条件，不能提交：'+(Array.isArray(plan.blockers)?plan.blockers.join('；'):'评估未通过'));
   const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v);
@@ -413,12 +425,10 @@ export async function commitIsolation(plan:IsolationPlan, hooks?:{afterStage?:(s
   const duplicate=previous?.entries?.find((e:Entry)=>e.plan.planId===plan.planId);
   if(duplicate){await isolationState(store);if(canonical(duplicate.plan)!==canonical(plan))problem('PLAN_CONFLICT','计划编号已用于不同内容');return {deduplicated:true,entry:duplicate};}
   if(!plan.eligible)problem('PLAN_BLOCKED','计划不满足隔离条件，不能提交：'+plan.blockers.join('；'));
-  await fs.mkdir(path.dirname(maintenanceGate),{recursive:true});
-  let gate;
-  try{gate=await fs.open(maintenanceGate,'wx');}catch{problem('MAINTENANCE_EXCLUSIVE','未取得维护排他控制；保留原标记');}
-  try {
-    const owner={pid:process.pid,dataDir:store.root,planId:plan.planId};await gate!.writeFile(JSON.stringify(owner));await gate!.sync();
-    const releaseEvidence=await holdEvidence(plan);
+  return withMaintenanceGate(store,plan.planId,async()=>{
+    const paths=new Set<string>(plan.evidence.files.filter((f:any)=>!f.missing && f.path!==maintenanceGate &&
+      !f.path.includes(path.sep+'isolation-journal'+path.sep) && path.basename(f.path)!=='isolation-ledger.json').map((f:any)=>f.path));
+    const releaseEvidence=await holdMaintenanceFiles([...paths]);
     try {
     // Evaluation is performed under the gate. Exclude only our own gate from this comparison.
     const a=await evaluateIsolation(store.root,plan.operationId);
@@ -439,10 +449,5 @@ export async function commitIsolation(plan:IsolationPlan, hooks?:{afterStage?:(s
     anchor.state='committed';await writeEnvelope(anchorName(store.root,plan.planId),anchor);await hooks?.afterStage?.('committed');
     await isolationState(store);return {deduplicated:false,entry};
     } finally {await releaseEvidence();}
-  } finally {
-    await gate!.close();
-    const owner=await readJson(maintenanceGate);
-    if(owner?.pid===process.pid&&owner?.planId===plan.planId)await fs.unlink(maintenanceGate);
-    else problem('MAINTENANCE_EXCLUSIVE','维护标记归属改变，保留标记并全局冻结');
-  }
+  });
 }
