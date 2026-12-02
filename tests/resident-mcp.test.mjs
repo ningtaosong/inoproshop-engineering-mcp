@@ -293,6 +293,19 @@ for(const fault of ['none','partial-publish','extra-request','missing-request','
   await assert.rejects(verifyHistoricalClosedResident(f.service.store,s,'later',recorded,probe,readJson));
   const historical=await verifyHistoricalClosedResident(f.service.store,s,'later',recorded,probe,readJson,true);
   assert.ok(sameClosedResidentProof(proof,historical));assert.equal(sameClosedResidentProof({...proof,lastRequestFinishedAt:'changed'},historical),false);
+  const bound={...recorded,priorLaunchId:proof.priorLaunchId};
+  const verify=()=>verifyHistoricalClosedResident(f.service.store,s,'later',bound,probe,readJson,true,async(launch,scope)=>{
+   assert.equal(launch,proof.priorLaunchId);assert.equal(scope.lastStateOperationId,s.lastStateOperationId);
+   return f.service.store.operations();
+  });
+  assert.ok(sameClosedResidentProof(proof,await verify()));
+  await assert.rejects(verifyHistoricalClosedResident(f.service.store,s,'later',{...bound,priorLaunchId:randomUUID()},probe,readJson,true),/anchor differs/);
+  const peer={...op,operationId:randomUUID(),project:{...op.project,sessionId:randomUUID()}};
+  await f.service.store.saveOp(peer);
+  await assert.rejects(verify(),/coverage differs/); // Missing exit requires all operations on that launch.
+  await f.service.store.saveOp({...peer,project:op.project}); // Same session, duplicate requestId.
+  await assert.rejects(verify(),/coverage differs/);
+  await fs.unlink(f.service.store.file('operations/'+peer.operationId+'.json'));
   let requests=0;const next=new EngineeringService(f.config,{residentOwned:()=>false,executeResident:async req=>{requests++;assert.equal(req.command,'inspect');throw Error('test stop at new native dispatch');}},{probe});
   try{
    const observed=await next.call('session_status',{});assert.equal(observed.data.session.residentObservation.state,'exited-read-only-session');assert.equal(requests,0);

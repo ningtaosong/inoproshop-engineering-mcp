@@ -235,6 +235,36 @@ for(const [kind,factory] of [['native receipt',readyEarly],['legacy fixed contro
   assert.deepEqual(await tree(c.env.dataDir),untouched);c.store.operations=readOperations;
   const precheck=c.store.file('ipc/'+reopened.operationId+'/resident-reopen-precheck.json'),originalPre=await fs.readFile(precheck);
   const originalIds=JSON.parse(originalPre).operationIds;
+  const anchor=await c.store.operation(originalSession.lastStateOperationId);
+  const other={...anchor,operationId:randomUUID(),requestId:randomUUID(),bridge:{...anchor.bridge,launchId:randomUUID()},
+   project:{...anchor.project,sessionId:randomUUID()}};
+  const launchPeer={...other,operationId:randomUUID(),bridge:anchor.bridge};
+  const otherFile=c.store.file('operations/'+other.operationId+'.json');
+  await c.store.saveOp(other);await c.store.saveOp(launchPeer);
+  const originalOther=await fs.readFile(otherFile);
+  for(const membership of ['unrelated','already in session','migrates into session']){
+   const stableMember=membership==='already in session',migrate=membership==='migrates into session';
+   if(stableMember)await c.store.saveOp({...other,project:anchor.project});
+   let observed=false;
+   c.store.operations=async scan=>{
+    if(!scan?.outsideScope?.has(c.op.operationId)||scan.outsideScope.has(anchor.operationId))return readOperations(scan);
+    observed=true;
+    assert.equal(scan.outsideScope.has(other.operationId),!stableMember);
+    assert.ok(!scan.outsideScope.has(launchPeer.operationId),'other session on the same launch must be included');
+    if(migrate)await c.store.saveOp({...other,project:anchor.project});
+    try{
+     const rows=await readOperations(scan);
+     assert.equal(rows.some(o=>o.operationId===other.operationId),stableMember||migrate);
+     return rows;
+    }finally{if(migrate)await fs.writeFile(otherFile,originalOther);}
+   };
+   try{
+    const assessed=await c.assess();
+    assert.ok(observed,'historical proof reloaded its anchor, session and launch');
+    assert.equal(assessed.globalFrozen,stableMember||migrate,'same session on a different launch must be rejected');
+   }finally{c.store.operations=readOperations;if(stableMember)await fs.writeFile(otherFile,originalOther);}
+  }
+  await fs.unlink(otherFile);await fs.unlink(c.store.file('operations/'+launchPeer.operationId+'.json'));
   for(const ids of [originalIds.slice(1),[...originalIds,originalIds[0]],[...originalIds,originalIds[0].toUpperCase()],[],null,['wrong']]){
    const bad=JSON.parse(originalPre);bad.operationIds=ids;await atomicJson(precheck,bad);
    assert.equal((await c.assess()).globalFrozen,true,'operation ID coverage');await fs.writeFile(precheck,originalPre);
@@ -368,8 +398,8 @@ for(const kind of ['launch membership','requestId duplicate'])test('middle scan 
  let middle=0,observed=false;
  c.store.operations=async scan=>{
   if(scan?.phase!=='compare'||++middle!==(kind==='launch membership'?2:1))return scanRows(scan);
-  if(kind==='launch membership')assert.ok(scan.outsideLaunch.has(id));
-  else assert.equal(scan.outsideLaunch,undefined); // Request uniqueness requires all rows.
+  if(kind==='launch membership')assert.ok(scan.outsideScope.has(id));
+  else assert.equal(scan.outsideScope,undefined); // Request uniqueness requires all rows.
   await c.store.saveOp(kind==='launch membership'?{...other,bridge:c.op.bridge}:{...other,requestId:c.op.requestId});
   try{observed=true;return await scanRows(scan);}finally{await fs.writeFile(file,saved);}
  };

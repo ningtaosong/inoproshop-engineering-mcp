@@ -100,7 +100,7 @@ export class Store {
   async get(name: string): Promise<any | undefined> {
     return storedValue(name,await readJson(this.file(name)));
   }
-  async operations(scan?:OperationScan & {outsideLaunch?:ReadonlySet<string>}): Promise<Operation[]> {
+  async operations(scan?:OperationScan & {outsideScope?:ReadonlySet<string>}): Promise<Operation[]> {
     const names = await fs.readdir(this.file('operations')).catch((e:any)=> { if(e.code==='ENOENT') return []; throw e; });
     const rows: Operation[] = [];
     const files=names.filter(name=>name.endsWith('.json'));
@@ -108,7 +108,7 @@ export class Store {
     for(let offset=0;offset<files.length;offset+=batchSize) {
       const results=await Promise.allSettled(files.slice(offset,offset+batchSize).map(name=>{
         const id=name.slice(0,-5);
-        return scan?.outsideLaunch?.has(id) ? this.readOperation(id,scan,true) : this.operation(id,scan);
+        return scan?.outsideScope?.has(id) ? this.readOperation(id,scan,true) : this.operation(id,scan);
       }));
       for(const result of results) {
         if(result.status==='rejected') throw result.reason;
@@ -122,7 +122,7 @@ export class Store {
   async operation(id:string,scan?:OperationScan):Promise<Operation|undefined> {
     return (await this.readOperation(id,scan,false)) ?? undefined;
   }
-  private async readOperation(id:string,scan:OperationScan|undefined,outsideLaunch:boolean):Promise<Operation|null|undefined> {
+  private async readOperation(id:string,scan:OperationScan|undefined,outsideScope:boolean):Promise<Operation|null|undefined> {
     if(!/^[a-f0-9-]{36}$/i.test(id)) throw new DomainError('unknown','CORRUPT_RECORD','无效操作记录身份');
     const name='operations/'+id+'.json';
     let op:Operation|undefined,bytes:Buffer|undefined;
@@ -132,7 +132,7 @@ export class Store {
       try {
         bytes=await fs.readFile(file);
         identical=scan.phase==='compare' && scan.originals.get(file)?.equals(bytes)===true;
-        if(outsideLaunch && identical)return null;
+        if(outsideScope && identical)return null;
         envelope=JSON.parse(bytes.toString('utf8'));
       }
       catch(e:any){return unreadableJson(file,e);}

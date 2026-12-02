@@ -6,6 +6,7 @@ import {canonical,digest,pathKey,readJson,type Store,type Operation,type Session
 import {fileIdentity,isolationState,maintenanceGuard,ownedProject} from './isolation.js';
 import {probeProcess,sameProcess,validProcessIdentity,type ProcessProbe} from './lease-process.js';
 import {replySchema} from './contracts.js';
+import type {ReadPendingOperations} from './resident-reopen.js';
 import {residentPendingScope} from './resident-pending.js';
 import {earlyOpenCandidate,type EarlyOpenProof,type ContinuedOpen} from './resident-early-open.js';
 
@@ -77,7 +78,7 @@ async function checkGone(pid:number,identity:any,probe:ProcessProbe) {
  if(now.state==='running'&&validProcessIdentity(now.identity,pid)&&now.identity.platform===identity.platform&&now.identity.host===identity.host&&!sameProcess(now.identity,identity))return;
  fail(now.state==='running'?'original process instance still active':'process absence unconfirmed');
 }
-async function scoped(store:Store,op:Operation,projects:Session[],context:PendingContext,readOperations:(launchId?:string)=>Promise<Operation[]>):Promise<PendingImpact> {
+async function scoped(store:Store,op:Operation,projects:Session[],context:PendingContext,readOperations:ReadPendingOperations):Promise<PendingImpact> {
  const probe=context.probe??probeProcess;
  if(op.fingerprint!==digest(canonical({tool:op.tool,args:op.args})))fail('original request fingerprint mismatch');
  if(op.response&&(!replySchema.safeParse(op.response).success||op.response.status!==op.status||
@@ -170,10 +171,13 @@ export async function assessPending(store:Store,context:PendingContext={}) {
 async function assessPendingRecords(store:Store,context:PendingContext,originals:Map<string,Buffer>) {
  await maintenanceGuard();
  const registry=await store.registry(),operations=await store.operations({phase:'capture',originals}),isolation=await isolationState(store);
- const readOperations=(launchId?:string)=>{
-  // Only launch coverage asks for a subset. A changed or new ledger must still be parsed.
-  const outsideLaunch=launchId===undefined?undefined:new Set(operations.filter(o=>o.bridge?.launchId!==launchId).map(o=>o.operationId));
-  return store.operations({phase:'compare',originals,outsideLaunch});
+ const readOperations:ReadPendingOperations=(launchId,priorSession)=>{
+  // A closed-session proof also needs its anchor and members that claim a different launch.
+  const needed=(o:Operation)=>o.bridge?.launchId===launchId || (priorSession!==undefined && (
+   o.operationId===priorSession.lastStateOperationId ||
+   (o.resident && o.project?.projectId===priorSession.projectId && o.project.sessionId===priorSession.sessionId)));
+  const outsideScope=launchId===undefined?undefined:new Set(operations.filter(o=>!needed(o)).map(o=>o.operationId));
+  return store.operations({phase:'compare',originals,outsideScope});
  };
  const covered=new Set(isolation.own.flatMap(e=>e.plan.operationIds)),impacts:PendingImpact[]=[];
  for(const op of operations){
