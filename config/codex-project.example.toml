@@ -1,0 +1,16 @@
+# 供受信任的 Windows 项目使用。只合并本服务条目，沿用已登记的数据目录。
+[mcp_servers.inoproshop]
+command = 'C:\Program Files\nodejs\node.exe'
+args = ['D:\InoPro-Fixed\<已核实的固定构建>\dist\server.js']
+cwd = 'D:\InoPro-Fixed\<已核实的固定构建>'
+startup_timeout_sec = 30
+tool_timeout_sec = 180
+enabled = true
+
+[mcp_servers.inoproshop.env]
+INOPRO_DATA_DIR = 'D:\<已有登记目录>'
+INOPRO_EXE = 'D:\InProShop\CODESYS\Common\InoProShop.exe'
+INOPRO_PROFILE = 'InoProShop(V1.9.1.6)'
+INOPRO_NO_UI = 'false'
+INOPRO_TIMEOUT_MS = '120000'
+INOPRO_RESPONSE_WAIT_MS = '15000'
