@@ -11,7 +11,8 @@ import {FixtureAdapter} from '../dist/fixture-adapter.js';
 import {canonical,digest,atomicJson} from '../dist/storage.js';
 import {publishProcessEvidence} from '../dist/process-exit.js';
 import {assessPending,targetFiles,related} from '../dist/pending-impact.js';
-import {probeProcess} from '../dist/lease-process.js';
+import {probeProcess,sealLease} from '../dist/lease-process.js';
+import {planLegacySaveOwner,commitLegacySaveOwner} from '../dist/legacy-save-owner.js';
 import {statusWire} from './status-wire-helper.mjs';
 
 const gonePid=2147000001;
@@ -77,6 +78,130 @@ for(const alias of ['original','hardlink','symlink','registered-id'])test('A sti
  await assert.rejects(()=>c.service.call(tool,args),e=>e.code==='PENDING_UNKNOWN'&&e.status==='conflict');assert.equal(dispatches,0);
  assert.deepEqual(await fs.readFile(c.service.store.file('operations/'+c.op.operationId+'.json')),c.original);
 });
+
+
+// The fixture contains the archived collector's text only. Never execute it.
+async function oldSaveCapture(t){
+ const c=await context(t),store=c.service.store,{op}=c;
+ await store.release();
+ const capture=path.join(c.env.dir,'prepare'),serviceArchive=store.file('service.lock.stale.'+randomUUID());
+ const sources={capture,serviceArchive,plan:path.join(c.env.dir,'historical-plan.json')};
+ await fs.mkdir(capture);
+ const collector=await fs.readFile(new URL('./fixtures/legacy-save-owner-collector.txt',import.meta.url),'utf8');
+ await fs.writeFile(path.join(c.env.dir,'mcp-common.mjs'),collector.replace(/\r?\n/g,'\r\n'));
+ const identity={version:1,platform:process.platform,host:os.hostname().toLowerCase(),pid:op.ownerPid,startId:'1234'};
+ const fixed=path.join(c.env.dir,'fixed');
+ await atomicJson(path.join(capture,'service-start.json'),{pid:op.ownerPid,identity:{state:'running',identity},dataDir:store.root,fixed,entry:path.join(fixed,'dist/server.js')});
+ const lock=()=>sealLease({leaseVersion:2,leaseId:randomUUID(),createdAt:op.startedAt,dataDir:store.root,pid:op.ownerPid,processIdentity:identity});
+ const a=lock(),b=lock(),source=store.sourceLock(op.project.sourcePath);
+ await atomicJson(serviceArchive,a);await atomicJson(source,b);
+ const {operationId,requestId,tool,startedAt}=op,{sessionId,projectId,sourcePath,workingPath}=op.project;
+ // Keep the native IDE and the old service independent in the OS observations.
+ const nativePid=gonePid-1;op.bridge.pid=nativePid;c.start.pid=nativePid;c.start.process.identity.pid=nativePid;
+ const args={...op.args};op.args={...args,targetKind:'application'};op.fingerprint=digest(canonical({tool,args:op.args}));
+ await store.saveOp(op);
+ const native={...c.request,args:op.args,requestFingerprint:op.fingerprint};
+ await atomicJson(path.join(op.bridge.directory,'request.json'),native);
+ c.start.binding.requestFingerprint=op.fingerprint;c.start.binding.requestHash=digest(canonical(native));
+ await publishProcessEvidence(path.join(op.bridge.directory,'process-start.json'),c.start);
+ const ledger=store.file('operations/'+operationId+'.json'),original=await fs.readFile(ledger);
+ const evidence={dataDir:store.root,originalRecords:[{path:ledger,base64:original.toString('base64'),sha256:digest(original)}],
+  locks:[{path:store.file('service.lock'),owner:a},{path:source,owner:b}]};
+ const hist={version:1,kind:'project-isolation',planId:randomUUID(),eligible:true,dataDir:store.root,operationId,projectId,operationIds:[operationId],
+  bindings:[{operationId,requestId,tool,fingerprint:op.fingerprint,startedAt,sessionId,projectId,sourcePath,workingPath}],evidence,evidenceVersion:digest(canonical(evidence))};
+ await atomicJson(sources.plan,{schemaVersion:1,value:hist,checksum:digest(canonical(hist))});
+ const wire=[['client',{id:0,method:'initialize',params:{clientInfo:{name:'struct-field-prepare',version:'1.0.0'}}}],
+  ['server',{id:0,result:{serverInfo:{name:'inoproshop-engineering',version:'0.39.0'}}}],
+  ['client',{id:1,method:'tools/call',params:{name:tool,arguments:args}}],['server',{id:1,result:{structuredContent:{operationId,requestId,status:'running'}}}],
+  ['client',{id:2,method:'tools/call',params:{name:'operation_status',arguments:{operationId}}}],['server',{id:2,result:{structuredContent:op.response}}]];
+ const transcript=path.join(capture,'protocol.jsonl');
+ await fs.writeFile(transcript,wire.map(([direction,message])=>JSON.stringify({direction,message})).join('\n'));
+ const now={...identity,startId:'9999'},probe=async pid=>pid===op.ownerPid?{state:'running',identity:now}:probeProcess(pid);
+ return {...c,store,sources,identity,probe,source,ledger,original,transcript,
+  assess:(probeOverride=probe)=>assessPending(store,{probe:probeOverride}),
+  preview:()=>planLegacySaveOwner(store,op,sources),
+  commit:d=>commitLegacySaveOwner(store,op,sources,d)};
+}
+
+test('registered old save owner scopes a reused PID to its original project; source, IPC and ledger protections remain',async t=>{
+ const f=await oldSaveCapture(t),plan=await f.preview();
+ assert.equal((await f.assess()).globalFrozen,true,'preview has no effect');
+ await assert.rejects(f.commit('0'.repeat(64)),/approval digest/);
+ assert.equal((await f.assess()).globalFrozen,true);
+ await f.commit(plan.approvalDigest);
+ const state=await f.assess();assert.equal(state.globalFrozen,false);
+ assert.equal(related(state.impacts,f.op.project.projectId,await targetFiles([f.env.source])).length,1);
+ assert.deepEqual(related(state.impacts,undefined,await targetFiles([f.other])),[]);
+ for(const owner of [{state:'running',identity:f.identity},{state:'unconfirmed',reason:'no access'},
+  {state:'running',identity:{...f.identity,startId:''}}]){
+  assert((await f.assess(async pid=>pid===f.op.ownerPid?owner:probeProcess(pid))).globalFrozen);
+ }
+ await assert.rejects(f.commit(plan.approvalDigest),/exist/i);
+ await fs.unlink(path.join(f.op.bridge.directory,'process-start.json'));assert((await f.assess()).globalFrozen);
+ assert.deepEqual(await fs.readFile(f.ledger),f.original);assert.equal((await f.store.operation(f.op.operationId)).status,'unknown');
+});
+
+test('legacy save proof refuses changed evidence, extra receipt or changed ledger bytes; modern owner bypasses compatibility',async t=>{
+ const f=await oldSaveCapture(t),plan=await f.preview();await f.commit(plan.approvalDigest);
+ for(const file of [f.sources.plan,f.sources.serviceArchive,f.source,f.transcript,f.ledger]){
+  const b=await fs.readFile(file);await fs.appendFile(file,' ');
+  assert((await f.assess()).globalFrozen,file);await fs.writeFile(file,b);
+ }
+ const dir=f.store.file('legacy-save-owners/'+f.op.operationId);
+ await fs.copyFile(path.join(dir,plan.approvalDigest+'.json'),path.join(dir,'extra.json'));assert((await f.assess()).globalFrozen);
+ await f.store.saveOp({...f.op,ownerIdentity:f.identity});assert.equal((await f.assess()).globalFrozen,false);
+});
+
+test('legacy save preview rejects wrong operation or ambiguous wire capture; proof is rechecked at the end of an assessment',async t=>{
+ const f=await oldSaveCapture(t),raw=await fs.readFile(f.transcript);
+ await assert.rejects(planLegacySaveOwner(f.store,{...f.op,requestId:randomUUID()},f.sources),/fingerprint/);
+ await fs.appendFile(f.transcript,'\n'+raw.toString().split('\n')[2]);await assert.rejects(f.preview(),/duplicate/);
+ const lines=raw.toString().split('\n');
+ await fs.writeFile(f.transcript,[...lines,lines[5]].join('\n'));await assert.rejects(f.preview(),/ambiguous/);
+ await fs.writeFile(f.transcript,[lines[0],lines[1],lines[2],lines[4],lines[3],lines[5]].join('\n'));await assert.rejects(f.preview(),/poll sequence/);
+ await fs.writeFile(f.transcript,raw);
+ const plan=await f.preview();await f.commit(plan.approvalDigest);
+ let mutated=false;const race=async pid=>{
+  if(pid===f.op.bridge.pid&&!mutated){mutated=true;await fs.appendFile(f.sources.serviceArchive,' ');}
+  return f.probe(pid);
+ };
+ await assert.rejects(f.assess(race),/registration or evidence changed/);assert(mutated);
+ assert.deepEqual(await fs.readFile(f.ledger),f.original);
+});
+
+test('legacy save registration refuses a lease transfer, inconsistent source lease, or another service',async t=>{
+ const f=await oldSaveCapture(t),plan=await f.preview();
+ await fs.writeFile(f.source+'.reclaim','');
+ await assert.rejects(f.commit(plan.approvalDigest),/lease transfer/);
+ await fs.unlink(f.source+'.reclaim');
+ const original=await fs.readFile(f.source),lease=JSON.parse(original);
+ await atomicJson(f.source,{...lease,checksum:'0'.repeat(64)});
+ await assert.rejects(f.preview(),/lease identity or checksum/);await fs.writeFile(f.source,original);
+ const {identity}=await probeProcess(process.pid);
+ await atomicJson(f.store.file('service.lock'),sealLease({leaseVersion:2,leaseId:randomUUID(),pid:process.pid,
+  createdAt:f.op.startedAt,dataDir:f.store.root,processIdentity:identity}));
+ await assert.rejects(f.commit(plan.approvalDigest),/active or unconfirmed/);
+ assert.equal((await f.assess()).globalFrozen,true);
+ assert.deepEqual(await fs.readFile(f.ledger),f.original);
+});
+
+test('legacy save assessment rejects a completed record newly claiming the same requestId or a changed current process',async t=>{
+ const f=await oldSaveCapture(t),plan=await f.preview();await f.commit(plan.approvalDigest);
+ let observed=0;
+ await assert.rejects(f.assess(async pid=>{
+  if(pid!==f.op.ownerPid || ++observed===1)return f.probe(pid);
+  return {state:'running',identity:{...f.identity,startId:'99999'}};
+ }),/current process changed/);
+ let inserted=false;
+ await assert.rejects(f.assess(async pid=>{
+  if(pid===f.op.bridge.pid&&!inserted){
+   inserted=true;await f.store.saveOp({...f.op,operationId:randomUUID(),status:'failed'});
+  }
+  return f.probe(pid);
+ }),/request identity became ambiguous/);
+ assert(inserted);assert.deepEqual(await fs.readFile(f.ledger),f.original);
+});
+
 for(const state of ['active','unconfirmed','throws','pid-reused'])test('bound native process observation '+state,async t=>{
  const c=await context(t),nativePid=gonePid-1;c.start.pid=nativePid;c.start.process.identity.pid=nativePid;c.op.bridge.pid=nativePid;
  await publishProcessEvidence(path.join(c.op.bridge.directory,'process-start.json'),c.start);await c.service.store.saveOp(c.op);
