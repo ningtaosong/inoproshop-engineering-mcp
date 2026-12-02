@@ -1,0 +1,39 @@
+import fs from 'node:fs/promises';import {appendFileSync} from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
+import {Client} from './fixed/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';import {StdioClientTransport} from './fixed/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
+import {check,root,data} from './precheck.mjs';import {Store,digest,canonical,codeHash} from './fixed/dist/storage.js';import {exitVerdict} from './fixed/dist/process-exit.js';import {schemas} from './fixed/dist/contracts.js';import {normalCloseVerdict} from './fixed/dist/normal-close.js';import {probeProcess} from './fixed/dist/lease-process.js';
+export {root,data,fs,path,assert,randomUUID,digest,canonical,codeHash};
+export const hash=async p=>digest(await fs.readFile(p));
+export async function connect(label){
+ const dir=path.join(root,label);await fs.mkdir(dir);await check(label);const transcript=[],exits=[],store=new Store(data);
+ const write=async(n,v)=>{const p=path.join(dir,n);await fs.mkdir(path.dirname(p),{recursive:true});await fs.writeFile(p,JSON.stringify(v,null,2),{flag:'wx'});};
+ const log=(direction,message)=>appendFileSync(path.join(dir,'protocol.jsonl'),JSON.stringify({at:new Date().toISOString(),direction,message})+'\n');
+ class Transport extends StdioClientTransport{
+  async send(m){log('client',m);return super.send(m);}
+  processReadBuffer(){while(true){const m=this._readBuffer.readMessage();if(m===null)break;log('server',m);this.onmessage?.(m);}}
+  async close(){const c=this._process;if(!c)return;if(c.exitCode===null){c.stdin?.end();let timer;const x=await Promise.race([new Promise(r=>c.once('close',(code,signal)=>r({code,signal}))),new Promise(r=>{timer=setTimeout(()=>r({timeout:true}),15000);})]);clearTimeout(timer);assert(!x.timeout,'EOF exit unconfirmed; no kill');}this._process=undefined;this._readBuffer.clear();}
+ }
+ const fixed=path.join(root,'fixed'),transport=new Transport({command:process.execPath,args:[path.join(fixed,'dist/server.js')],cwd:fixed,stderr:'pipe',env:{...process.env,INOPRO_DATA_DIR:data,INOPRO_TEST_MODE:'',INOPRO_NO_UI:'false',INOPRO_EXE:'D:/InProShop/CODESYS/Common/InoProShop.exe',INOPRO_PROFILE:'InoProShop(V1.9.1.6)',INOPRO_TIMEOUT_MS:'120000',INOPRO_RESPONSE_WAIT_MS:'800'}});
+ transport.stderr.on('data',c=>appendFileSync(path.join(dir,'stderr.log'),c));
+ const client=new Client({name:'struct-field-'+label,version:'1.0.0'});await client.connect(transport);let serviceExit;transport._process.once('exit',(code,signal)=>{serviceExit={code,signal};});await write('service-start.json',{pid:transport._process.pid,identity:await probeProcess(transport._process.pid),fixed,dataDir:data,entry:path.join(fixed,'dist/server.js'),at:new Date().toISOString()});
+ assert.equal(client.getServerVersion().version,'0.39.0');const list=await client.listTools();assert.equal(list.tools.length,38);assert(list.tools.find(x=>x.name==='variable_edit').inputSchema.properties.action.enum.includes('add-struct-field'));
+ await write('initialize.json',{version:client.getServerVersion(),tools:list.tools});
+ async function requests(d){const rows=[];for(const e of await fs.readdir(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())rows.push(...await requests(p));else if(e.name==='request.json')rows.push(p);}return rows;}
+ async function call(name,args={},stage='formal'){
+  schemas[name].parse(args);const row={at:new Date().toISOString(),stage,name,args},n=transcript.length+1;transcript.push(row);await write('calls/'+n+'-request.json',row);
+  let r=(await client.callTool({name,arguments:args},undefined,{timeout:150000})).structuredContent;row.initial=r;row.polls=[];
+  while(r.status==='running'){await new Promise(r=>setTimeout(r,2000));r=(await client.callTool({name:'operation_status',arguments:{operationId:r.operationId}},undefined,{timeout:150000})).structuredContent;row.polls.push({at:new Date().toISOString(),result:r});}
+  row.final=r;await write('calls/'+n+'-result.json',row);
+  const launches=!['environment_inspect','session_status','project_list'].includes(name);
+  if(r.operationId){const op=await store.operation(r.operationId);const files=op.bridge?await requests(path.join(data,'ipc',r.operationId)):[];if(r.status==='succeeded')assert.equal(files.length,launches?(name==='variable_edit'?2:1):0,'IDE request coverage');
+   for(const p of files){const req=JSON.parse(await fs.readFile(p,'utf8'));assert.equal(req.exitEvidenceVersion,1);assert.equal(req.operationId,op.operationId);assert.equal(req.requestId,op.requestId);assert.equal(req.requestFingerprint,op.fingerprint);assert(req.launchId);
+    const v=await exitVerdict(path.dirname(p),req,{operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,launchId:req.launchId});const closeVerdict=await normalCloseVerdict(path.dirname(p),req,v);exits.push({name,stage,operationId:op.operationId,requestId:op.requestId,launchId:req.launchId,directory:path.dirname(p),verdict:v,normalClose:closeVerdict});await fs.writeFile(path.join(dir,'exit-verdicts-progress.json'),JSON.stringify(exits,null,2));assert(v.confirmed&&v.normal&&closeVerdict.confirmed&&!closeVerdict.legacy,'Untrusted IDE exit or normal-close evidence');}
+  }else assert(!launches,'Missing operation id');
+  assert.equal(r.status,'succeeded',name+': '+JSON.stringify(r));console.log(JSON.stringify({stage,name,status:r.status,operationId:r.operationId}));return r;
+ }
+ async function close(){await write('transcript.json',transcript);await write('exit-verdicts.json',exits);await client.close();await write('service-exit.json',serviceExit??{confirmed:false});assert.deepEqual(serviceExit,{code:0,signal:null});return serviceExit;}
+ return {call,close,write,transcript,exits,client,store};
+}
+export const targets={mcp:path.join(root,'mcp-project','AM610_StructField.project'),cli:path.join(root,'cli-project','AM610_StructField_CLI.project')};
+export const dutDeclaration='TYPE ST_Config :\nSTRUCT\n    Count : DINT := 7; // existing count\n    DelayTime : TIME := T#5s; // 中文既有延时\nEND_STRUCT\nEND_TYPE';
+export async function state(call){return (await call('session_status')).data.session;}
+export async function allSources(call,target){const list=await call('object_list',{...target,limit:200});assert.equal(list.data.complete,true);const out=[];for(const o of list.data.objects){out.push((await call('object_read',{...target,objectId:o.objectId})).data);}return out;}
