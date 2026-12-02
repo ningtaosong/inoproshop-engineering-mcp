@@ -26,7 +26,7 @@
 4. CLI 最终合成配置中 credentials、authorization、deepseek-account 必须启用，模型保持原账号配置；只启用一个目标 MCP 条目。Desktop 已登录不等于 headless 自动可用，不把凭证写入模板。
 5. 从连接／会话记录确认实际版本和完整工具清单，再按需要进行一次只读查询。不要让模型凭记忆列举工具；启动成功或退出码 0 单独不算接通。
 
-本机日常 DSH 配置中的实际固定入口与登记目录如下。12 月 2 日，日常 DeepSeek Harness 0.2.1-rc.5 在进入聊天前报告 `desktop welcome: Web authentication failed`。本次未发出模型任务，未取得该桌面的工具清单。
+本机日常 DSH 配置中的实际固定入口与登记目录如下。12 月 2 日，DeepSeek Harness 0.2.1-rc.5 的欢迎页因本地会话 Cookie 积累返回 HTTP 431。限定清理后，同版桌面返回 HTTP 200 并显示原聊天界面。验证期间仅停用 InoProShop 条目，DSH 桌面的工具接收与模型调用仍待验。[首败与恢复记录](desktop-readiness-0435.md)
 
 ~~~text
 D:\InoPro-Fixed\0.43.5-0baa26c3fe15\dist\server.js
