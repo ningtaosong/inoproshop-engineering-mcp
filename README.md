@@ -208,13 +208,13 @@ DSH 欢迎页／认证、CLI 接入、转储诊断和采证属于辅助维护；
 
 本机限定场景的工程闭环通过：两次编译各 0 错误、0 警告，22 次 IDE 操作均有可信正常退出证据。流程与展示部分通过，参数拒绝、额外查询和输出截断等记录保留。该结果不代表全部 37 项工具或所有工程均已全面验证，也不证明实际计时、调度、完整设备/I/O、桌面交互或链接点击；此前失败、勘误及历史限制不变。
 
-配置模板：[DSH](config/dsh.example.patch.yml)、[Codex 当前 0.16.0](config/codex-direct-edit.example.toml)。[Codex 0.14.0](config/codex.example.toml)和[0.15.0](config/codex-write-validation.example.toml)仅保留历史用途，不能接管登记 v2。模板路径是需替换的示例，固定构建的本机位置和已执行命令保留在本地复核包，不提交私人配置。
+配置模板：[DSH](config/dsh.example.patch.yml)、[Codex 当前项目](config/codex-project.example.toml)。历史工作树保留 [0.16.0 模板](config/codex-direct-edit.example.toml)。[Codex 0.14.0](config/codex.example.toml)和[0.15.0](config/codex-write-validation.example.toml)仅保留历史用途，不能接管登记 v2。使用时按本机实际路径填写。
 
 ## 直接编辑指定工程
 
 需要从新路径开始时，使用[新建最小 AM610 工程](docs/project-create.md)的 `project_create`；仅固定预设，不复制既有用户工程。已有文件使用 `project_open`。新建预设中的固定任务不代表已经提供任意任务、设备或 I/O 编辑。
 
-客户端使用前先核对实际服务版本及工具清单。DSH 的固定构建须正常部署后才生效；Codex 当前固定入口仍为 0.16.0／21 项工具，需要单独升级、正常移交和验收，不能直接使用本页新增的全部能力。
+客户端使用前先核对实际服务版本及工具清单。`D:\InoPro` 的 Codex 项目已接入 0.43.5，桌面只读验收通过。旧 0.16.0 工作树保留原配置。该桌面聊天完整接收 38 项工具、写入和编译仍待验证。[本次桌面验收](docs/desktop-readiness-0435.md)
 
 推荐连续交互使用显式 `project_open(projectPath, sessionMode="resident")`：指定文件和需求 → 必要读取定位 → 同句柄修改与读回 → 自动保存原路径并核对 → 按明确请求内存编译 → 保持打开。自 0.43.0 起支持[已迁移工具和根普通ST POU实现区](docs/resident-autosave.md)，并支持 `variable_edit` 的 `add-struct-field`；其他未迁移动作在resident中拒绝，不自动切换模式。省略模式或显式batch仍保留原保存重开行为。只读／无修改不保存；保存包含当前工程全部未保存内容。无本服务回执的外部保存仍停止；跨客户端内存接续及其他工具迁移未交付。固定构建、DSH 离线入口及待验连接分别见[收尾说明](docs/0430-merge-closeout.md)。不默认通读全工程或做前后比较；只有明确要求才用 `project_compare`。版本、检查点、去重和unknown停止保护保持；检查点不是交付副本。
 
