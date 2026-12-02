@@ -1,8 +1,8 @@
 # 安装、接入与日常离线试用
 
-当前 main 为 **0.43.0 候选版，38 项工具**。显式打开 resident 会话后，可按[连续读改流程](resident-autosave.md)修改根普通 ST POU 实现区，或为[根普通结构体新增一个限定字段](resident-struct-field-add.md)。写后核对成功时自动保存该工程的全部未保存内容，工程保持打开。只读查询和无修改操作均不保存。明确请求编译时，编译当前句柄中的 Application。下文的保存关闭重开示例属于 batch 模式。
+当前 main 为 **0.43.5 修复候选版，38 项工具**。显式打开 resident 会话后，可按[连续读改流程](resident-autosave.md)修改根普通 ST POU 实现区，或为[根普通结构体新增一个限定字段](resident-struct-field-add.md)。写后核对成功时自动保存该工程的全部未保存内容，工程保持打开。只读查询和无修改操作均不保存。明确请求编译时，编译当前句柄中的 Application。下文的保存关闭重开示例属于 batch 模式。
 
-内部身份、版本和操作引用由 Agent 读取。12 月 1 日的正式 CLI 使用受验构建 `ea3aaa3d5b2c`。日常配置离线更新后的实际握手、模型接收和 Desktop 连接仍待验证。[0.43.0 固定入口与验证归属](0430-merge-closeout.md)及[之前的 CLI 只读验收](session-status-final-readonly-recheck.md)分别留证。
+内部身份、版本和操作引用由 Agent 读取。12 月 1 日的 0.43.0 正式 CLI 使用受验构建 `ea3aaa3d5b2c`。当时日常配置更新后的握手、模型接收和 Desktop 连接仍待验证。0.43.5 的两次完整源码读回见[正式 CLI 验收记录](resident-operation-latency.md)。[0.43.0 固定入口与验证归属](0430-merge-closeout.md)及[之前的 CLI 只读验收](session-status-final-readonly-recheck.md)分别留证。
 
 0.34.3 时已完成[一次 DSH CLI 最小模型接入](offline-trial-readiness-0343.md)：同一正式连接取得 37 项工具，模型实际调用一次 environment_inspect，返回 0.34.3。本次未打开工程，不代表 Desktop 握手、指令全文进入模型上下文、桌面交互或链接点击通过。已有工程闭环见 [0.34.2 双路报警](offline-alarm-acceptance-0342.md)与 [0.34.3 追加／替换复验](task-program-inventory-order.md)，各自保留原归属。
 
@@ -22,18 +22,20 @@
 
 1. 使用已核验的固定构建，确认 Node、dist/server.js 和工作目录存在，不指向正在变化的开发目录。
 2. 备份现有配置，只调整 InoProShop 条目，不覆盖账号或其他插件。参考[普通 MCP 模板](../config/dsh.example.patch.yml)及[headless 增量模板](../config/dsh.headless-trial.example.patch.yml)。模板没有凭证。
-3. 在 MCP 客户端 config 层为 `maxInstructionBytes` 设置 65536，与 serverName、transport 同级。0.43.0 受验 CLI 指令含标题共 65,151 字节。换构建时按同一客户端口径复核。
+3. 在 MCP 客户端 config 层为 `maxInstructionBytes` 设置 65536，与 serverName、transport 同级。0.43.5 固定构建的指令含客户端标题共 65,151 字节。换构建时按同一客户端口径复核。
 4. CLI 最终合成配置中 credentials、authorization、deepseek-account 必须启用，模型保持原账号配置；只启用一个目标 MCP 条目。Desktop 已登录不等于 headless 自动可用，不把凭证写入模板。
 5. 从连接／会话记录确认实际版本和完整工具清单，再按需要进行一次只读查询。不要让模型凭记忆列举工具；启动成功或退出码 0 单独不算接通。
 
-本机日常 DSH 配置中的实际固定入口与登记目录如下。新日常连接的握手和工具接收仍待验证。
+本机日常 DSH 配置中的实际固定入口与登记目录如下。12 月 2 日，DeepSeek Harness 0.2.1-rc.5 的欢迎页因本地会话 Cookie 积累返回 HTTP 431。限定清理后，同版桌面返回 HTTP 200 并显示原聊天界面。验证期间仅停用 InoProShop 条目，DSH 桌面的工具接收与模型调用仍待验。[首败与恢复记录](desktop-readiness-0435.md)
+
+在这台 Windows 电脑上，日常请双击桌面的 **DeepSeek Harness（自动维护）**。它会在桌面和宿主均已退出时，备份并清理上次启动留下的本地会话 Cookie，然后打开原版客户端。已经运行时请回到现有窗口。只有新快捷方式会执行维护，原快捷方式和程序本身仍可直接使用。[启动维护与日志](desktop-maintenance.md)
 
 ~~~text
-D:\InoPro-Fixed\0.43.0-cda58ba8b8ab\dist\server.js
+D:\InoPro-Fixed\0.43.5-0baa26c3fe15\dist\server.js
 D:\InoPro\.local\dsh-phase4-repair-20261028-A1
 ~~~
 
-[0.34.3临时CLI](offline-trial-readiness-0343.md)、[0.35聚合成员补写](aggregate-member-initializer-add.md)、[0.36普通变量补写](variable-initializer-add.md)及[0.38.0入口验收](fb-interface-initializer-0380-merge.md)保留各自原时点记录，不作为当前客户端已加载证明。当前保留 0.42.3 回退构建 `D:\InoPro-Fixed\0.42.3-934efe4b855e`，Codex配置不变；无需为文档同步切换或重启活连接。Desktop欢迎页问题继续独立保留。其他电脑填写自己的已核实路径，不原样套用本机目录。
+[0.34.3临时CLI](offline-trial-readiness-0343.md)、[0.35聚合成员补写](aggregate-member-initializer-add.md)、[0.36普通变量补写](variable-initializer-add.md)及[0.38.0入口验收](fb-interface-initializer-0380-merge.md)保留各自原时点记录，不作为当前客户端已加载证明。本机保留 0.43.4 回退构建 `D:\InoPro-Fixed\0.43.4-94ce3ba9e3b7`。其他电脑填写自己的已核实路径，不原样套用本机目录。
 
 先准备并核对私有 patch，安装版 CLI 的一次标准输入调用格式如下；不要重复发送同一业务任务：
 
@@ -50,13 +52,15 @@ maxInstructionBytes 属于 DSH MCP 客户端。已验口径为：正文去尾空
 
 ## Codex 与 DSH 分开核对
 
-本机 codex-direct-edit-validation 的项目级配置仍启用历史 **0.16.0／21 工具**入口；旧 0.14.0、0.15.0 条目停用。当前全局 config.toml 没有 InoProShop 条目。本轮只读核对配置，没有启动或升级 Codex，未取得当前会话握手。DSH 的 38 项工具不能当作 Codex 已加载能力。见 [Codex 历史接入](codex-integration.md)。
+在受信任的 Windows 项目内，将[项目配置示例](../config/codex-project.example.toml)中的一个服务条目合并到 `.codex/config.toml`，按本机实际安装路径填写。先确认原客户端已移交，沿用原有登记目录。打开该项目的新桌面聊天，用工具核对服务版本，再按需读取工程。
+
+本机 `D:\InoPro` 的项目条目已指向 0.43.5。该项目的新桌面聊天实际调用了 InoProShop 工具，在同一 IDE 句柄内读回了结构体与 PROGRAM 的源码。完整 38 项工具清单接收、桌面写入与编译仍待验证。用户级配置和历史 0.16.0 工作树分别保留。[本次桌面验收](desktop-readiness-0435.md) · [旧版接入](codex-integration.md)
 
 <a id="工程与副本"></a>
 
 ## 工程路径与保存选择
 
-指定哪个 .project，就直接打开该文件，不默认建立业务副本。当前resident仅支持根普通ST POU实现区的限定修改：实际修改严格读回后自动保存原路径，工程继续保持打开，关闭由用户决定。保存提交当前工程全部未保存内容；只读、无修改及单独编译不保存。不能静默接纳外部保存或接管其他用户的IDE。其余工具未迁移到resident，明确选择batch时沿用下节相应保存重开流程。原文件须正常且未隔离；新建须指定尚不存在的路径。内部检查点是保护证据，不是另一份业务交付文件，也不是自动回滚承诺。
+指定哪个 .project，就直接打开该文件，不默认建立业务副本。当前 resident 支持根普通 ST POU 实现区的限定修改，以及根普通结构体的限定字段新增。实际修改严格读回后自动保存原路径，工程继续保持打开，关闭由用户决定。保存提交当前工程全部未保存内容；只读、无修改及单独编译不保存。不能静默接纳外部保存或接管其他用户的IDE。其余工具未迁移到resident，明确选择batch时沿用下节相应保存重开流程。原文件须正常且未隔离；新建须指定尚不存在的路径。内部检查点是保护证据，不是另一份业务交付文件，也不是自动回滚承诺。
 
 默认只读取完成需求所需的对象，不通读全工程、不创建业务副本、不采集比较基线、不调用 project_compare。**用户明确要求比较时**才进入[比较流程](post-change-baseline-compare.md)。
 

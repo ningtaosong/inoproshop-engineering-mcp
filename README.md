@@ -1,5 +1,7 @@
 # InoProShop Engineering MCP
 
+**桌面接入（2026-12-02）**　Codex 桌面已用 0.43.5 在同一工程句柄读回两份源码，完整 38 项工具清单接收仍待验证。日常 DeepSeek Harness 0.2.1-rc.5 清理积累的本地会话 Cookie 后，欢迎页从 HTTP 431 恢复为 200，原聊天界面可用。DSH 桌面模型调用及桌面写入、自动保存和编译仍待验。[桌面验收记录](docs/desktop-readiness-0435.md) · [使用指南](docs/getting-started.md)
+
 **0.43.5 修复候选版已合入 main，38 项工具。** 驻留会话核对历史重开记录时，已验证且无关的账本仍逐文件读取，原文字节一致时可省去重复解析。在同一登记目录的四轮对照中，单次核对均值由 4.171 秒降至 4.000 秒。真实 CLI 在同一工程句柄读回两份完整源码，客户端分别等待 15.775 秒和 16.235 秒，两次均比上一轮 0.43.4 更久。跨会话耗时差异的原因仍待确认。用户接受当前离线阶段每次读取约 15–16 秒；进一步提速列入整体发布后待办，不阻塞离线功能收尾和发布准备。[真实读回与同输入对照](docs/resident-operation-latency.md)
 
 **0.43.4 修复候选版已合入 main，38 项工具。** 常驻会话复核单次启动涉及的操作时，仍逐文件读取账本。已在本次评估验证过、与该启动无关且字节完全相同的记录可以省去重复解析。一次 DSH CLI 任务在同一工程句柄读回两份源码，客户端分别等待 15.215 秒和 14.996 秒。[分阶段计时与验收记录](docs/resident-operation-latency.md)。
@@ -206,13 +208,13 @@ DSH 欢迎页／认证、CLI 接入、转储诊断和采证属于辅助维护；
 
 本机限定场景的工程闭环通过：两次编译各 0 错误、0 警告，22 次 IDE 操作均有可信正常退出证据。流程与展示部分通过，参数拒绝、额外查询和输出截断等记录保留。该结果不代表全部 37 项工具或所有工程均已全面验证，也不证明实际计时、调度、完整设备/I/O、桌面交互或链接点击；此前失败、勘误及历史限制不变。
 
-配置模板：[DSH](config/dsh.example.patch.yml)、[Codex 当前 0.16.0](config/codex-direct-edit.example.toml)。[Codex 0.14.0](config/codex.example.toml)和[0.15.0](config/codex-write-validation.example.toml)仅保留历史用途，不能接管登记 v2。模板路径是需替换的示例，固定构建的本机位置和已执行命令保留在本地复核包，不提交私人配置。
+配置模板：[DSH](config/dsh.example.patch.yml)、[Codex 当前项目](config/codex-project.example.toml)。历史工作树保留 [0.16.0 模板](config/codex-direct-edit.example.toml)。[Codex 0.14.0](config/codex.example.toml)和[0.15.0](config/codex-write-validation.example.toml)仅保留历史用途，不能接管登记 v2。使用时按本机实际路径填写。
 
 ## 直接编辑指定工程
 
 需要从新路径开始时，使用[新建最小 AM610 工程](docs/project-create.md)的 `project_create`；仅固定预设，不复制既有用户工程。已有文件使用 `project_open`。新建预设中的固定任务不代表已经提供任意任务、设备或 I/O 编辑。
 
-客户端使用前先核对实际服务版本及工具清单。DSH 的固定构建须正常部署后才生效；Codex 当前固定入口仍为 0.16.0／21 项工具，需要单独升级、正常移交和验收，不能直接使用本页新增的全部能力。
+客户端使用前先核对实际服务版本及工具清单。`D:\InoPro` 的 Codex 项目已接入 0.43.5，桌面只读验收通过。旧 0.16.0 工作树保留原配置。该桌面聊天完整接收 38 项工具、写入和编译仍待验证。[本次桌面验收](docs/desktop-readiness-0435.md)
 
 推荐连续交互使用显式 `project_open(projectPath, sessionMode="resident")`：指定文件和需求 → 必要读取定位 → 同句柄修改与读回 → 自动保存原路径并核对 → 按明确请求内存编译 → 保持打开。自 0.43.0 起支持[已迁移工具和根普通ST POU实现区](docs/resident-autosave.md)，并支持 `variable_edit` 的 `add-struct-field`；其他未迁移动作在resident中拒绝，不自动切换模式。省略模式或显式batch仍保留原保存重开行为。只读／无修改不保存；保存包含当前工程全部未保存内容。无本服务回执的外部保存仍停止；跨客户端内存接续及其他工具迁移未交付。固定构建、DSH 离线入口及待验连接分别见[收尾说明](docs/0430-merge-closeout.md)。不默认通读全工程或做前后比较；只有明确要求才用 `project_compare`。版本、检查点、去重和unknown停止保护保持；检查点不是交付副本。
 
