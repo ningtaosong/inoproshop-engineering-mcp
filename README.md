@@ -10,12 +10,12 @@
 
 | 你想做的事 | 支持范围 |
 | --- | --- |
-| 管理工程 | 打开指定的 `.project`，在新路径创建最小 AM610 工程，查看结构、编译诊断及保存结果。默认直接编辑原路径，按要求才比较工程。 |
+| 管理工程 | 打开指定的 `.project`，或在新路径创建最小 AM610 工程。可在 Application 根节点创建文件夹，在根节点与其直接子文件夹之间移动 ST 程序、函数和功能块。默认编辑原路径，可查看编译诊断和保存结果，按要求才比较工程。 |
 | 阅读和编写 ST | 读取声明和实现，按名称或文本搜索。可创建根级 ST 程序、函数、功能块、全局变量表（GVL）和限定类型声明。 |
 | 查看和编辑变量 | 查声明、源码初值及限定的 ST 静态用法。可编辑普通 BOOL、DINT、TIME 变量及受支持的结构体初始化成员。 |
 | 编写方法和属性 | 在普通 ST 功能块中创建 PUBLIC 方法（无返回值或 DINT）和 PUBLIC DINT 属性，支持只读 Get 或读写 Get/Set。 |
 | 管理库引用 | 查看已安装库和工程引用，添加指定版本的直接引用，设置或按限定条件清除普通占位符的应用级覆盖。 |
-| 配置任务 | 读回周期、优先级和 PROGRAM 调用，修改已有周期任务、新建周期任务，或在指定位置替换、在末尾追加 PROGRAM 调用。 |
+| 配置任务 | 读回任务配置和 PROGRAM 调用，修改已有周期任务的周期和优先级，或新建周期任务。可替换指定位置的 PROGRAM 调用，也可在末尾追加调用。 |
 | 检查设备与 I/O | 只读查看设备描述、工程内可读的设备参数和连接器。已有 I/O 映射查询限于已验 AM610 的 `HIGH_SPEED_IO` 连接器 2。 |
 
 各项操作支持的对象和字段见[完整工具表](docs/mcp-scope-status.md#38-项工具的完整对应)。
@@ -38,10 +38,10 @@
 
 | 客户端 | 配置位置和操作 |
 | --- | --- |
-| DeepSeek Harness 桌面（已验 0.2.1-rc.5） | 将 [DSH 模板](config/dsh.example.patch.yml)的条目合并到 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。已有 `mcp-inoproshop` 时更新该条目。`maxInstructionBytes` 保持 65536，与 `transport` 同级。 |
+| DeepSeek Harness 桌面（已验 0.2.1-rc.5） | 将 [DSH 模板](config/dsh.example.patch.yml)的条目合并到 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。已有 `mcp-inoproshop` 时更新该条目。`maxInstructionBytes` 保持 65536，与 `transport` 同级。修改配置后，先处理在办工程和未发送的输入，再正常退出并重新启动 DSH。 |
 | Codex 桌面 | 在受信任的 Windows 项目中，将 [Codex 模板](config/codex-project.example.toml)的 `mcp_servers.inoproshop` 条目合并到项目的 `.codex/config.toml`，从该项目打开新聊天。 |
 
-让客户端加载配置后，新开聊天并说：“只调用一次 `environment_inspect`，报告实际服务版本，不打开工程。”应读到 `0.43.5`。工具数量从客户端工具清单核对。同一登记目录一次只由一个客户端的工程服务占用，切换前先正常结束原会话。
+在新聊天中输入：“只调用一次 `environment_inspect`，报告实际服务版本，不打开工程。”应读到 `0.43.5`。工具数量从客户端工具清单核对。同一登记目录一次只由一个客户端的工程服务占用，切换前先正常结束原会话。
 
 ## 直接用自然语言操作
 
