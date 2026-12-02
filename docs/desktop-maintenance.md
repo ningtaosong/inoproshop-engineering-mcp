@@ -8,4 +8,4 @@
 
 日志位于 `%LOCALAPPDATA%\InoPro-Desktop-Maintenance\launch.jsonl`。有删除时，可用其中的备份编号找到 `private-backups\<编号>\manifest.json` 及对应加密文件。备份须保留在本机当前用户下。若需还原，先关闭桌面和宿主，核对当前库、日志文件及备份指纹，再决定是否恢复。启动器不会自动用旧库覆盖新的会话。
 
-2026-12-02，8 项独立离线检查通过。随后从新快捷方式实际启动一次，清理 1 条匹配记录，原聊天界面可用。确认无输入和在办任务后正常退出，退出码为 0。此次临时停用了 InoProShop 条目，退出后配置指纹恢复一致；原快捷方式、Codex 配置及已打开的工程保持。DSH 桌面模型调用仍待验。[此前的 HTTP 431 与恢复证据](desktop-readiness-0435.md) · [启动器源码](../scripts/desktop-maintenance/start.py)
+2026-12-02，8 项独立离线检查通过。随后从新快捷方式实际启动一次，清理 1 条匹配记录，原聊天界面可用。确认无输入和在办任务后正常退出，退出码为 0。此次临时停用了 InoProShop 条目，退出后配置指纹恢复一致；原快捷方式、Codex 配置及已打开的工程保持。当次仅验维护入口；随后已完成[两轮桌面模型工程验收](desktop-release-acceptance-0435.md)。[此前的 HTTP 431 与恢复证据](desktop-readiness-0435.md) · [启动器源码](../scripts/desktop-maintenance/start.py)

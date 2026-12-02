@@ -1,5 +1,5 @@
-# Tested DSH 0.2.0-rc.2 schema. Adjust all paths to the target machine.
-# Append to the existing top-level patch array, without replacing other entries.
+# DeepSeek Harness Desktop 0.2.1-rc.5. Adjust paths to the local installation.
+# Merge by service ID. Keep the existing data directory and account configuration.
 - insert:
     - id: mcp-inoproshop
       name: '@deepseek-ai/dsh-mcp-client'
@@ -7,10 +7,10 @@
         serverName: inoproshop
         transport: stdio
         command: 'C:\Program Files\nodejs\node.exe'
-        args: ['D:\InoPro\dist\server.js']
-        cwd: 'D:\InoPro'
+        args: ['C:\InoProShop-MCP\0.43.5\dist\server.js']
+        cwd: 'C:\InoProShop-MCP\0.43.5'
         env:
-          INOPRO_DATA_DIR: 'D:\InoPro\.local\service'
+          INOPRO_DATA_DIR: 'D:\<已有或首次选定的登记目录>'
           INOPRO_EXE: 'D:\InProShop\CODESYS\Common\InoProShop.exe'
           INOPRO_PROFILE: 'InoProShop(V1.9.1.6)'
           INOPRO_NO_UI: 'false'
@@ -19,5 +19,4 @@
         toolCallTimeoutMs: 60000
         failOnStartupError: false
         # DSH MCP Client limit (UTF-8 bytes, including its server attribution).
-        # Verified with DSH / dsh-mcp-client 0.2.0-rc.2; do not truncate instructions.
         maxInstructionBytes: 65536

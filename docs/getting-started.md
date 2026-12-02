@@ -26,7 +26,7 @@
 4. CLI 最终合成配置中 credentials、authorization、deepseek-account 必须启用，模型保持原账号配置；只启用一个目标 MCP 条目。Desktop 已登录不等于 headless 自动可用，不把凭证写入模板。
 5. 从连接／会话记录确认实际版本和完整工具清单，再按需要进行一次只读查询。不要让模型凭记忆列举工具；启动成功或退出码 0 单独不算接通。
 
-本机日常 DSH 配置中的实际固定入口与登记目录如下。12 月 2 日，DeepSeek Harness 0.2.1-rc.5 的欢迎页因本地会话 Cookie 积累返回 HTTP 431。限定清理后，同版桌面返回 HTTP 200 并显示原聊天界面。验证期间仅停用 InoProShop 条目，DSH 桌面的工具接收与模型调用仍待验。[首败与恢复记录](desktop-readiness-0435.md)
+本机日常 DSH 配置中的实际固定入口与登记目录如下。12 月 2 日，DeepSeek Harness 0.2.1-rc.5 的欢迎页因本地会话 Cookie 积累返回 HTTP 431。限定清理后，同版桌面返回 HTTP 200 并显示原聊天界面。当次欢迎页验证临时停用了 InoProShop 条目。随后在[双桌面验收](desktop-release-acceptance-0435.md)中，DSH 模型请求头取得 38 个工具，完成两轮修改和编译。[首败与恢复记录](desktop-readiness-0435.md)
 
 在这台 Windows 电脑上，日常请双击桌面的 **DeepSeek Harness（自动维护）**。它会在桌面和宿主均已退出时，备份并清理上次启动留下的本地会话 Cookie，然后打开原版客户端。已经运行时请回到现有窗口。只有新快捷方式会执行维护，原快捷方式和程序本身仍可直接使用。[启动维护与日志](desktop-maintenance.md)
 
@@ -54,7 +54,7 @@ maxInstructionBytes 属于 DSH MCP 客户端。已验口径为：正文去尾空
 
 在受信任的 Windows 项目内，将[项目配置示例](../config/codex-project.example.toml)中的一个服务条目合并到 `.codex/config.toml`，按本机实际安装路径填写。先确认原客户端已移交，沿用原有登记目录。打开该项目的新桌面聊天，用工具核对服务版本，再按需读取工程。
 
-本机 `D:\InoPro` 的项目条目已指向 0.43.5。该项目的新桌面聊天实际调用了 InoProShop 工具，在同一 IDE 句柄内读回了结构体与 PROGRAM 的源码。完整 38 项工具清单接收、桌面写入与编译仍待验证。用户级配置和历史 0.16.0 工作树分别保留。[本次桌面验收](desktop-readiness-0435.md) · [旧版接入](codex-integration.md)
+本机 `D:\InoPro` 的项目条目已指向 0.43.5。该项目的新桌面聊天实际调用了 InoProShop 工具，在同一 IDE 句柄内读回了结构体与 PROGRAM 的源码。随后在[双桌面验收](desktop-release-acceptance-0435.md)中完成两轮写入、自动保存及一次驻留编译。Codex 完整 38 项接收仍未取证。用户级配置和历史 0.16.0 工作树分别保留。[本次桌面验收](desktop-readiness-0435.md) · [旧版接入](codex-integration.md)
 
 <a id="工程与副本"></a>
 
