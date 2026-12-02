@@ -28,6 +28,8 @@
 
 本机日常 DSH 配置中的实际固定入口与登记目录如下。12 月 2 日，DeepSeek Harness 0.2.1-rc.5 的欢迎页因本地会话 Cookie 积累返回 HTTP 431。限定清理后，同版桌面返回 HTTP 200 并显示原聊天界面。验证期间仅停用 InoProShop 条目，DSH 桌面的工具接收与模型调用仍待验。[首败与恢复记录](desktop-readiness-0435.md)
 
+在这台 Windows 电脑上，日常请双击桌面的 **DeepSeek Harness（自动维护）**。它会在桌面和宿主均已退出时，备份并清理上次启动留下的本地会话 Cookie，然后打开原版客户端。已经运行时请回到现有窗口。只有新快捷方式会执行维护，原快捷方式和程序本身仍可直接使用。[启动维护与日志](desktop-maintenance.md)
+
 ~~~text
 D:\InoPro-Fixed\0.43.5-0baa26c3fe15\dist\server.js
 D:\InoPro\.local\dsh-phase4-repair-20261028-A1
