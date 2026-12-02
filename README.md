@@ -1,10 +1,16 @@
 # InoProShop Engineering MCP
 
-**0.43.5 Windows 限定离线版 · 38 项工具**　[安装与两端配置](WINDOWS-OFFLINE.md) · [双桌面实际验收](docs/desktop-release-acceptance-0435.md) · [完整工具范围](docs/mcp-scope-status.md)
+**v0.43.5 Windows 限定离线版已发布 · 38 项工具**（2026-12-02）
+
+[下载 Windows 安装包](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [GitHub Release](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
+
+使用前请在 Windows 上准备 Node.js 22 或以上版本，并在本机合法安装 InoProShop 1.9.1.6。本版仅用于离线工程操作。PLC 在线功能未提供，实际运行和生产适用性未经验证。[安装与两端配置](WINDOWS-OFFLINE.md) · [双桌面实际验收](docs/desktop-release-acceptance-0435.md) · [完整工具范围](docs/mcp-scope-status.md)
 
 提供离线工程、源码、变量、库、任务和限定设备查询。需要连续编辑时，显式以 `resident` 打开指定工程：支持限定源码读写、根结构体新增限定字段和按请求编译。每次实际修改自动保存当前工程全部未保存内容到原路径并保持打开；关闭由用户决定。原有 batch 工具各自执行保存、关闭或重开，具体见回执。
 
 Codex Desktop 与 DeepSeek Harness 0.2.1-rc.5 各完成两次自动保存和一次驻留编译，均为 0 错误、0 警告。首拒、辅助调用失败、服务退出及未验范围见验收记录。
+
+## 历史版本与验收记录
 
 **0.43.5 修复候选版已合入 main，38 项工具。** 驻留会话核对历史重开记录时，已验证且无关的账本仍逐文件读取，原文字节一致时可省去重复解析。在同一登记目录的四轮对照中，单次核对均值由 4.171 秒降至 4.000 秒。真实 CLI 在同一工程句柄读回两份完整源码，客户端分别等待 15.775 秒和 16.235 秒，两次均比上一轮 0.43.4 更久。跨会话耗时差异的原因仍待确认。用户接受当前离线阶段每次读取约 15–16 秒；进一步提速列入整体发布后待办，不阻塞离线功能收尾和发布准备。[真实读回与同输入对照](docs/resident-operation-latency.md)
 
@@ -269,8 +275,8 @@ DSH 欢迎页／认证、CLI 接入、转储诊断和采证属于辅助维护；
 
 CmpLog 警告及相关越界/除零诊断日志限制仍在；0.16.0 MCP/DSH 两套既有验收的四次编译、2026-11-09 Codex 验收的两次编译分别记录，均为 0 错误、1 条警告，不相加作质量评分。原路径脚本拒绝已在有限对照中复现：Windows PowerShell5.1将其文件区域判断为Internet，RemoteSigned下未签名助手受阻，即使没有Zone.Identifier。诊断已补充区域判断并提前拒绝；原路径仍未解锁，区域差异来源及历史辅助崩溃等其他根因仍未确认，见[启动排查](docs/startup-handoff.md#原路径信任续次排查2026-11-06)。固定入口成功不代表全部问题解决。原隔离工程仍为 unknown 且未恢复，旧锁、检查点、失败记录及历史 11/12 回答质量结论保留。原始答复与勘误分开保存，简洁展示及部分措辞仍有未遵循问题。
 
-此前启动诊断、状态移交和Codex0.16.0合并属于历史证据。main另包含project_create及分别归档的新建验证；仍是候选交付，不是正式发布。仓库不捆绑厂商软件、真实工程、私人配置和凭证；当前未提供 LICENSE，不自动授予开源许可。
+此前的启动诊断、状态移交、Codex 0.16.0 合并及 `project_create` 新建验证均保留各自的历史记录。仓库不捆绑厂商软件、真实工程、私人配置和凭证；当前未提供 LICENSE，不自动授予开源许可。
 
 S4a 及 S4b 前两个限定子阶段已合并不代表 S4 整体完成；S4b 其余范围、S5–S8 以及 S9a／S9b／S9c 的状态见上方[阶段计划](#未完成功能与计划阶段)。本页状态更新不触发工程操作、客户端部署或在线设备连接。
 
-连续工程诊断的后续记录：[旧新建操作范围判定与五请求适配](docs/resident-creation-scope-validation.md)。当时的产品迁移、默认不保存生命周期及实际验收按文中证据分别说明；当前候选见上方自动保存入口。
+连续工程诊断的后续记录见[旧新建操作范围判定与五请求适配](docs/resident-creation-scope-validation.md)。该记录保留当时默认不保存的行为和验收结论。v0.43.5 的驻留编辑与自动保存方式见[安装与使用指南](WINDOWS-OFFLINE.md)。
