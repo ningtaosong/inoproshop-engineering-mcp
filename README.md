@@ -22,28 +22,130 @@
 
 ## 快速开始
 
-1. 准备 Windows、Node.js 22 或以上版本，以及本机合法安装的 InoProShop 1.9.1.6。确认 IDE 能使用所需 Profile、设备描述和库。
-2. 下载并解压 ZIP 到一个长期保留的目录。保留包内目录结构，在解压目录打开 PowerShell，安装锁定版本的运行依赖：
+准备 Windows、Node.js 22 或以上版本，以及本机合法安装的 InoProShop 1.9.1.6 和工程所需的设备描述、库。先下载文首的 ZIP，再解压到示例目录 **`D:\InoProShop-MCP\0.43.5`**。打开该目录，应能直接看到 `package-lock.json` 文件和 `dist` 文件夹。
 
-   ```powershell
-   node --version
-   npm.cmd ci --omit=dev --no-audit --no-fund
-   ```
+**1. 安装运行依赖。** 在 Windows 开始菜单打开 **Windows PowerShell**，逐行执行：
 
-3. 选择下列一个客户端接入。首次安装依赖通常需要网络，已有完整 npm 缓存的断网机器可按[离线安装说明](WINDOWS-OFFLINE.md)操作。
+```powershell
+Set-Location -LiteralPath 'D:\InoProShop-MCP\0.43.5'
+node --version
+(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+Test-Path -LiteralPath '.\dist\server.js' -PathType Leaf
+```
+
+记下输出的 `node.exe` 完整路径。版本应为 v22 或更高，最后一行应为 `True`。确认后，在**这个窗口**执行：
+
+```powershell
+npm.cmd ci --omit=dev --no-audit --no-fund
+```
+
+首次安装通常需要网络。已准备 npm 缓存的断网机器见[离线安装说明](WINDOWS-OFFLINE.md)。
+
+**2. 找到 IDE 和 Profile。** 右键 InoProShop 快捷方式，在“属性 → 目标”中找到 `InoProShop.exe` 的完整路径。将下面第一行的示例路径改为这个路径，把整段粘贴到 PowerShell：
+
+```powershell
+$ide = Get-Item -LiteralPath 'D:\InProShop\CODESYS\Common\InoProShop.exe' -ErrorAction Stop
+$ide.FullName
+Get-ChildItem -LiteralPath (Join-Path $ide.Directory.Parent.FullName 'Profiles') -Filter '*.profile' -File | Select-Object -ExpandProperty BaseName
+```
+
+记下与 1.9.1.6 对应的 Profile 名称，例如 `InoProShop(V1.9.1.6)`。配置示例中的 Node 路径、解压目录、IDE 路径及 Profile 都要与上面的结果一致。首次接入可用 `D:\InoProShop-MCP-Data` 长期保存工程登记和操作记录。以前用过 InoProShop MCP 的人，请把 `INOPRO_DATA_DIR` 填回原登记目录。切换客户端前先正常结束原工程会话，同一登记目录一次只供一个工程服务使用。
 
 ### 连接桌面客户端
 
-先备份现有客户端配置，只合并 InoProShop 服务条目。把模板的 `command` 改为本机 `node.exe` 的绝对路径，`args` 指向解压后的 `dist\server.js`，`cwd` 填解压目录。
+点开你使用的客户端路线。PowerShell 命令在终端执行。YAML 或 TOML 配置请粘贴到命令打开的记事本文件中，不在终端运行。
 
-`INOPRO_EXE` 填 IDE 可执行文件的完整路径。`INOPRO_PROFILE` 只填 IDE 安装目录下 `Profiles` 文件夹中对应的文件名，去掉 `.profile` 后缀，例如 `InoProShop(V1.9.1.6)`。`INOPRO_DATA_DIR` 用于保存工程登记和操作记录。首次使用请选择持久可写的目录，已有用户沿用原登记目录。
+<details>
+<summary>路线 A · DeepSeek Harness 桌面（已验 0.2.1-rc.5）</summary>
 
-| 客户端 | 配置位置和操作 |
-| --- | --- |
-| DeepSeek Harness 桌面（已验 0.2.1-rc.5） | 将 [DSH 模板](config/dsh.example.patch.yml)的条目合并到 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`。已有 `mcp-inoproshop` 时更新该条目。`maxInstructionBytes` 保持 65536，与 `transport` 同级。修改配置后，先处理在办工程和未发送的输入，再正常退出并重新启动 DSH。 |
-| Codex 桌面 | 在受信任的 Windows 项目中，将 [Codex 模板](config/codex-project.example.toml)的 `mcp_servers.inoproshop` 条目合并到项目的 `.codex/config.toml`，从该项目打开新聊天。 |
+1. 先处理在办工程和未发送的输入，正常退出 DSH。在 PowerShell 执行以下命令。它会在现有配置旁保存一份带日期的 `.bak` 备份，然后用记事本打开配置。
 
-在新聊天中输入：“只调用一次 `environment_inspect`，报告实际服务版本，不打开工程。”应读到 `0.43.5`。工具数量从客户端工具清单核对。同一登记目录一次只由一个客户端的工程服务占用，切换前先正常结束原会话。
+```powershell
+$dir = Join-Path $env:USERPROFILE '.dsh\profiles\desktop'
+if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw '请先在 DeepSeek Harness 中完成桌面客户端首次设置，再来配置 MCP。' }
+$cfg = Join-Path $dir 'cordis.patch.yml'
+if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+    Copy-Item -LiteralPath $cfg -Destination "$cfg.$(Get-Date -Format yyyyMMdd-HHmmssfff).bak" -ErrorAction Stop
+} else {
+    New-Item -ItemType File -Path $cfg -ErrorAction Stop | Out-Null
+}
+notepad.exe $cfg
+```
+
+2. 在记事本中搜索 `mcp-inoproshop`，查看是否已有这个 ID 的服务条目。**没有**时，把下方整段追加在文件末尾，`- insert:` 顶格，保留后续缩进。如果文件仅含空列表 `[]`，可直接用下方内容替换该空列表。**已有**时，只在原条目内按示例更新对应字段，保留其他设置，不要再添加第二条。其他 MCP 和账号条目原样保留。
+
+```yaml
+- insert:
+    - id: mcp-inoproshop
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: inoproshop
+        transport: stdio
+        command: 'C:\Program Files\nodejs\node.exe'
+        args: ['D:\InoProShop-MCP\0.43.5\dist\server.js']
+        cwd: 'D:\InoProShop-MCP\0.43.5'
+        env:
+          INOPRO_DATA_DIR: 'D:\InoProShop-MCP-Data'
+          INOPRO_EXE: 'D:\InProShop\CODESYS\Common\InoProShop.exe'
+          INOPRO_PROFILE: 'InoProShop(V1.9.1.6)'
+          INOPRO_NO_UI: 'false'
+          INOPRO_TIMEOUT_MS: '120000'
+          INOPRO_RESPONSE_WAIT_MS: '15000'
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+        maxInstructionBytes: 65536
+```
+
+3. 核对路径后按 **Ctrl+S** 保存，重新启动 DSH，打开一个新聊天。`maxInstructionBytes` 保持 65536，与 `transport` 对齐。可对照[包内 DSH 模板](config/dsh.example.patch.yml)。
+
+</details>
+
+<details>
+<summary>路线 B · Codex 桌面（Windows 项目配置）</summary>
+
+1. 选一个平时在 Codex 中打开的普通工作文件夹，例如 `D:\PLC-Work`。这里的“项目”指这个文件夹，InoProShop 的 `.project` 工程文件可以放在别处。在 PowerShell 执行下面的命令，若使用自己的文件夹，改第一行即可。
+
+```powershell
+$dir = Join-Path 'D:\PLC-Work' '.codex'
+New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
+$cfg = Join-Path $dir 'config.toml'
+if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+    Copy-Item -LiteralPath $cfg -Destination "$cfg.$(Get-Date -Format yyyyMMdd-HHmmssfff).bak" -ErrorAction Stop
+} else {
+    New-Item -ItemType File -Path $cfg -ErrorAction Stop | Out-Null
+}
+notepad.exe $cfg
+```
+
+2. 在记事本中查找 `[mcp_servers.inoproshop]`。首次添加时，将下面两个小节一起粘贴到文件末尾。已有同名小节时，就地更新对应项，缺少的小节补在末尾，每个小节只保留一份，其他服务和设置原样保留。
+
+```toml
+[mcp_servers.inoproshop]
+command = 'C:\Program Files\nodejs\node.exe'
+args = ['D:\InoProShop-MCP\0.43.5\dist\server.js']
+cwd = 'D:\InoProShop-MCP\0.43.5'
+startup_timeout_sec = 30
+tool_timeout_sec = 180
+enabled = true
+
+[mcp_servers.inoproshop.env]
+INOPRO_DATA_DIR = 'D:\InoProShop-MCP-Data'
+INOPRO_EXE = 'D:\InProShop\CODESYS\Common\InoProShop.exe'
+INOPRO_PROFILE = 'InoProShop(V1.9.1.6)'
+INOPRO_NO_UI = 'false'
+INOPRO_TIMEOUT_MS = '120000'
+INOPRO_RESPONSE_WAIT_MS = '15000'
+```
+
+3. 核对路径后按 **Ctrl+S** 保存。在 Windows 版 Codex 中打开并信任上面选定的工作文件夹，从该项目**新建聊天**，使项目配置生效。[包内 Codex 模板](config/codex-project.example.toml) · [Codex 官方配置说明](https://developers.openai.com/codex/mcp/)
+
+</details>
+
+**3. 验证接入。** 在所选客户端的新聊天中发送一次：
+
+> 只调用一次 InoProShop 的 `environment_inspect`，报告实际服务版本，不打开工程。
+
+看到工具调用返回 `0.43.5` 即可继续。要核对数量，请在客户端的工具清单中查看 InoProShop 名下的 38 项工具。
 
 ## 直接用自然语言操作
 
