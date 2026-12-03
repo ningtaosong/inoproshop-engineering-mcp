@@ -11,7 +11,7 @@ import type {BridgeRequest,Config} from './adapter.js';
 import {verifyResidentBuild} from './resident-build.js';
 import {residentDisk} from './resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization,verifyWrittenState,verifyAutomaticSave} from './resident-save.js';
-import {planResidentInitializer} from './variable-edit.js';
+import {planResidentInitializer,planMemberInitializerEdit,rawDeclarationOffset} from './variable-edit.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
@@ -50,6 +50,20 @@ export function residentObject(state:any,oid:string,aid:string){
  const m=/^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(r.declaration);if(!m||m[2].toLowerCase()!==r.path.at(-1).toLowerCase())throw Error('POU declaration/name differs');
  return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,language:'ST',objectType:m[1].toUpperCase()==='FUNCTION_BLOCK'?'function_block':'st_pou',hasImplementation:true,declaration:r.declaration,implementation:r.implementation,contentHash:codeHash(r.declaration,r.implementation)};
 }
+// Bind the two current native objects before using a source offset from the member planner.
+export function residentInitializerPlan(state:any,obj:ReturnType<typeof residentObject>,a:any){
+ if(a.action!=='set-member-initializer')return planResidentInitializer(obj,a,[]);
+ const dut=residentObject(state,a.typeObjectId,a.applicationId),name=dut.path.at(-1);
+ if(obj.objectType!=='gvl'||dut.objectType!=='structure'||dut.contentHash!==a.expectedTypeHash||
+    !equal(dut.path.slice(0,-1),state.nodes[a.applicationId].path)||
+    Object.values<any>(state.nodes).filter(n=>n.applicationId===a.applicationId&&n.path.at(-1)?.toLowerCase()===name.toLowerCase()).length!==1)
+  throw Error('Current unique Application root GVL and STRUCT type binding required');
+ const plan=planMemberInitializerEdit(obj.declaration,dut.declaration,obj.path.at(-1),name,a);
+ const start=rawDeclarationOffset(obj.declaration,plan.range.startOffset),end=start+plan.before.length;
+ if(obj.declaration.slice(start,end)!==plan.before)throw Error('Native member literal range differs');
+ const declaration=obj.declaration.slice(0,start)+plan.after+obj.declaration.slice(end);
+ return {declaration,patch:{start,before:plan.before,after:plan.after,declarationHash:digest(declaration)}};
+}
 // Stable completion envelope. Closed-session proofs validate the original
 // producer's bound service verification, not today's business classification.
 export async function verifyResidentCompletion(request:any,result:Reply,directory:string,identity:ProcessIdentity) {
@@ -75,7 +89,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
   if(a.expectedResidentVersion!==version||a.expectedHash!==obj.contentHash)throw Error('Write target version differs');
   let unchanged:boolean;
   if(request.command==='set_initializer'){
-   const plan=planResidentInitializer(obj,a,[]);
+   const plan=residentInitializerPlan(before.state,obj,a);
    if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(a.literalPatch,plan.patch))throw Error('Initializer preconditions differ');
    unchanged=plan.declaration===obj.declaration;
   }else{

@@ -54,7 +54,9 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
         n.state.nodes[OBJ].declaration=prefix+patch.after+raw.slice(patch.start+patch.before.length);
        }
        else if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
-       if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
+       if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];
+       if(n.fault==='after-dut')n.state.nodes[req.args.typeObjectId].declaration+=' // unexpected';
+       const after=structuredClone(n.state),actual=deps(after);
        await put('after.json',{state:after,diskHash:req.diskHash});await put('verification.json',{equal:true,expected:actual,actual});
        if(n.beforeSave)await n.beforeSave(req);
        const ready=saveReady(req,after);await put('save-ready.json',ready);
@@ -108,7 +110,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
      if(n.fault==='false-pass')data.buildPassed=false;
      if(n.fault==='extra-build')data.compileCalls=2;
     }
-    if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,OBJ,APP));
+    if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,req.args.objectId,APP));
     if(req.command==='list'){const {declaration,implementation,...o}=residentObject(n.state,OBJ,APP);Object.assign(data,{objects:[o],total:1,complete:true,nextOffset:null,excluded:[{objectId:APP,path:['Application'],reason:'not a root POU'}]});}
     if(n.fault==='wrong-path')data.path=['wrong'];if(n.fault==='saved')data.saved=true;if(n.fault==='list-row')data.objects=[];if(n.fault==='embedded-mismatch')data.embeddedObjectTypes=[ST];
     data.residentEvidence={launchId:intent.launchId,sequence:req.sequence,processIdentity:{pid:identity.pid,startId:identity.startId},requestHash:hash(req),requestCompleted:true,ideExitRequested:false};
@@ -1249,4 +1251,54 @@ for(const fault of ['struct-extra','save-throw','save-read-mismatch','save-recei
  const r=await f.set(read,'fault','Delay','T#8s');assert.equal(r.status,'unknown',JSON.stringify(r));
  assert.equal((await f.set(read,'fault','Delay','T#8s')).operationId,r.operationId);
  assert.notEqual((await f.set(read,'again','Delay','T#8s')).status,'succeeded');assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='struct-extra'?0:1);
+});
+
+async function memberFixture(t){
+ const f=await initializerFixture(t,true),node=f.n.state.nodes[OBJ],typeId=randomUUID();
+ const raw='VAR_GLOBAL\r\n (* 中文 😀 相同值 *)\r Other : ST_Config := (Count := 7);\n Config2 : ST_Config := (Count := (* 7 *) 7, Ready := TRUE, Delay := T#5s);\r\nEND_VAR';
+ const dut='TYPE ST_Config : STRUCT\r\n Count : DINT; Ready : BOOL; Delay : TIME;\r\nEND_STRUCT END_TYPE';
+ node.declaration=raw;
+ f.n.state.nodes[typeId]={...node,objectId:typeId,path:['Application','ST_Config'],nativeTypeId:STRUCT_NATIVE,declaration:dut};
+ const readType=()=>f.call('object_read',{...f.target,objectId:typeId});
+ const edit=(read,typeRead,id,memberName,old,value,extra={})=>f.set(read,id,'Config2',value,{action:'set-member-initializer',memberName,
+  expectedOldInitializer:old,typeObjectId:typeId,expectedTypeHash:typeRead.data.contentHash,...extra});
+ return {...f,typeId,readType,edit};
+}
+test('resident member edit reads the GVL and native DUT, saves only the chosen literal',async t=>{
+ const f=await memberFixture(t);
+ for(const [member,old,value] of [['Count','7','-15'],['Ready','TRUE','FALSE'],['Delay','T#5s','T#9s']]){
+  const r=await f.read(),type=await f.readType(),id=randomUUID();
+  assert.equal(type.data.objectType,'structure');
+  const needle=member==='Count'?'Count := (* 7 *) ':member+' := ';
+  const expected=r.data.declaration.replace(needle+old,needle+value);
+  const result=await f.edit(r,type,id,member,old,value);
+  assert.equal(result.status,'succeeded',JSON.stringify(result.error));assert.equal(result.data.saveCalls,1);
+  assert.equal((await f.read()).data.declaration,expected);
+  assert.equal((await f.readType()).data.declaration,type.data.declaration);
+  assert.equal((await f.edit(r,type,id,member,old,value)).operationId,result.operationId);
+ }
+ const r=await f.read(),dt=await f.readType();
+ const noop=await f.edit(r,dt,randomUUID(),'Count','-15','-15');
+ assert.equal(noop.data.noOp,true);assert.equal(noop.data.saveCalls,0);assert.equal(f.n.saves,3);assert.equal(f.n.writes,3);
+});
+test('resident member edit rejects stale, missing and ambiguous native type evidence before dispatch',async t=>{
+ const f=await memberFixture(t),r=await f.read(),d=await f.readType();
+ for(const overrides of [{typeObjectId:OBJ},{expectedTypeHash:'0'.repeat(64)},{expectedOldInitializer:'8'},{memberName:'Missing'},{expectedResidentVersion:'0'.repeat(64)}]){
+  const n=f.n.requests.length;assert.equal((await f.edit(r,d,randomUUID(),'Count','7','8',overrides)).status,'conflict');assert.equal(f.n.requests.length,n);
+ }
+ const dut=f.n.state.nodes[f.typeId];dut.declaration+=' // type only';
+ let fresh=await f.read();
+ assert.equal((await f.edit(fresh,d,randomUUID(),'Count','7','8')).status,'conflict');
+ const updatedType=await f.readType(),other=randomUUID();
+ f.n.state.nodes[other]={...dut,objectId:other,path:['Application','Nested','st_config']};
+ fresh=await f.read();assert.equal((await f.edit(fresh,updatedType,randomUUID(),'Count','7','8')).status,'conflict');
+ delete f.n.state.nodes[other];dut.applicationId=null;
+ fresh=await f.read();assert.equal((await f.edit(fresh,updatedType,randomUUID(),'Count','7','8')).status,'conflict');
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+test('resident member edit preserves unknown if the DUT changes after the setter and before saving',async t=>{
+ const f=await memberFixture(t),r=await f.read(),d=await f.readType(),id=randomUUID();f.n.fault='after-dut';
+ const res=await f.edit(r,d,id,'Count','7','8');assert.equal(res.status,'unknown');
+ assert.equal((await f.edit(r,d,id,'Count','7','8')).operationId,res.operationId);
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
 });

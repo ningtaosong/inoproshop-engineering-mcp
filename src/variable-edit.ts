@@ -10,7 +10,7 @@ import {parseInitializerMembers} from './initializer-members.js';
 export type VariableType='BOOL'|'DINT'|'TIME';
 export type VariableSection='VAR_INPUT'|'VAR_OUTPUT';
 export type VariableEdit={action:'add'|'set-initializer'|'set-type'|'add-initializer';name:string;type?:VariableType;initializer:string;expectedOldInitializer?:string;expectedOldType?:VariableType;section?:VariableSection;expectedResidentVersion?:string};
-export type MemberInitializerEdit={action:'set-member-initializer'|'add-member-initializer';name:string;memberName:string;initializer:string;expectedOldInitializer?:string};
+export type MemberInitializerEdit={action:'set-member-initializer'|'add-member-initializer';name:string;memberName:string;initializer:string;expectedOldInitializer?:string;expectedResidentVersion?:string};
 export const isMemberInitializerAction=(action:string)=>['set-member-initializer','add-member-initializer'].includes(action);
 const ident=/^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 // CODESYS ST keywords and reserved IEC names are not plain variable identifiers.
@@ -189,18 +189,18 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
   return {declaration:source.slice(0,start)+value+source.slice(end),range:{startOffset:start,endOffset:end},before:old,after:value};
 }
 
-// Offsets sent to IronPython address UTF-16 units in the original native text.
+// The parser uses LF offsets; the native setter uses UTF-16 units in the untouched text.
+export function rawDeclarationOffset(raw:string,normalizedOffset:number){
+  let pos=0;
+  for(let i=0;i<normalizedOffset;i++)pos+=raw.startsWith('\r\n',pos)?2:1;
+  return pos;
+}
 export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit,directChildNames?:string[]){
   const kind=obj.objectType;
   if(kind!=='st_pou'&&kind!=='function_block'&&kind!=='gvl')throw Error('Ordinary root ST POU or GVL required');
   if(!['add','set-initializer','add-initializer','set-type'].includes(edit.action)||!edit.expectedResidentVersion)throw Error('Current resident scalar edit required');
   const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit,directChildNames);
-  function rawOffset(normalizedOffset:number){
-    let pos=0;
-    for(let i=0;i<normalizedOffset;i++)pos+=raw.startsWith('\r\n',pos)?2:1;
-    return pos;
-  }
-  const start=rawOffset(plan.range.startOffset);
+  const start=rawDeclarationOffset(raw,plan.range.startOffset);
   let after=plan.after;
   if(edit.action==='add'){
     // The batch planner inserts a single LF-terminated declaration before END_VAR.
@@ -210,7 +210,7 @@ export function planResidentInitializer(obj:{objectType:string;path:string[];dec
     after=after.slice(0,-1)+newline;
   }else if(edit.action==='add-initializer'?raw[start]!==';':raw.slice(start,start+plan.before.length)!==plan.before)
     throw Error('Native initializer range differs');
-  const typeSpan=plan.typeRange?{typeStart:rawOffset(plan.typeRange.startOffset)}:undefined;
+  const typeSpan=plan.typeRange?{typeStart:rawDeclarationOffset(raw,plan.typeRange.startOffset)}:undefined;
   let prefix=raw.slice(0,start);
   if(typeSpan){
     const {typeStart}=typeSpan,typeEnd=typeStart+plan.beforeType.length;
@@ -247,14 +247,13 @@ export function planMemberInitializerEdit(declaration:string,typeDeclaration:str
      !['BOOL','DINT','TIME'].includes(field.typeRaw.toUpperCase()))throw new Error('Unsupported structure field declaration or type');
   const members=parseInitializerMembers(source,parent.initializerPosition.startOffset,parent.initializerPosition.endOffset,2000);
   if(members.status!=='parsed'||!members.complete||members.gaps.length)throw new Error('Named aggregate initializer boundary incomplete or unsupported');
-  if(edit.action==='add-member-initializer'){
-    // New action only: no implicit declaration/block/member creation or repair.
+  if(edit.action==='add-member-initializer'||edit.expectedResidentVersion!==undefined){
     const scan=lexSt(source),tokens=scan.tokens;
     if(scan.error||tokens[0]?.text.toUpperCase()!=='VAR_GLOBAL'||tokens.at(-1)?.text.toUpperCase()!=='END_VAR'||
       tokens.filter(t=>t.text.toUpperCase()==='VAR_GLOBAL').length!==1||
       tokens.filter(t=>t.text.toUpperCase()==='END_VAR').length!==1||
       parsed.rows.some((r:any)=>r.category==='variable'&&(r.section!=='VAR_GLOBAL'||r.modifiers?.length||r.addressRaw)))
-      throw new Error('Add member requires a unique ordinary VAR_GLOBAL block');
+      throw new Error('Member edit requires a unique ordinary VAR_GLOBAL block');
     const declarations=fields.rows.filter((r:any)=>r.category==='type-field');
     if(new Set(declarations.map((r:any)=>r.name.toLowerCase())).size!==declarations.length)
       throw new Error('Duplicate structure field identity');
@@ -265,6 +264,8 @@ export function planMemberInitializerEdit(declaration:string,typeDeclaration:str
         /^(ARRAY|POINTER|REFERENCE)\b/i.test(matches[0].typeRaw))
         throw new Error('Existing member has unknown, nested or array coverage');
     }
+  }
+  if(edit.action==='add-member-initializer'){
     if(members.rows.some((r:any)=>r.name.toLowerCase()===edit.memberName.toLowerCase()))
       throw new Error('Explicit member already exists; add never overwrites');
     if(edit.expectedOldInitializer!==undefined)throw new Error('Add member does not accept an old member value');

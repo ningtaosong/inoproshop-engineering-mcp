@@ -20,7 +20,7 @@ import {isolationState,assertNotIsolated,maintenanceGuard} from './isolation.js'
 import {bindDirect,guardDirect} from './direct-project.js';
 import {verifyClosedResident} from './resident-reopen.js';
 import {explicitEarlyOpen} from './resident-early-open.js';
-import {residentHash,residentObject,residentDependencies} from './resident.js';
+import {residentHash,residentObject,residentDependencies,residentInitializerPlan} from './resident.js';
 import {savedRegistryBinding,residentDisk} from './resident-saved.js';
 import {diagnosticStderr,errorDetails} from './exit-journal.js';
 import {verifyRegistrationPreserved} from './resident-save.js';
@@ -31,7 +31,7 @@ import {organizationResult} from './organization.js';
 import {ioMappingPage} from './io-mapping.js';
 import {deviceCatalogResult} from './device-catalog.js';
 import {catalogResult,catalogVersion,libraryConfigurationVersion,placeholderConfigurationVersion,completeLibraryInventory,completePlaceholderInventory,LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME} from './libraries.js';
-import {initializerTargetEvidence,planResidentInitializer,planVariableEdit,planMemberInitializerEdit,isMemberInitializerAction} from './variable-edit.js';
+import {initializerTargetEvidence,planVariableEdit,planMemberInitializerEdit,isMemberInitializerAction} from './variable-edit.js';
 import {assessPending,related,targetFiles} from './pending-impact.js';
 import {ownProcessIdentity,type ProcessProbe} from './lease-process.js';
 
@@ -47,7 +47,7 @@ const S5B_PROMPT_STAGES:Record<string,readonly ('initial-open'|'reopen')[]> = {
   project_build:['initial-open'], project_save:['initial-open','reopen']
 };
 
-const residentVariableCommands=new Map([['add-struct-field','add_struct_field'],['add','set_initializer'],['set-initializer','set_initializer'],['add-initializer','set_initializer'],['set-type','set_initializer']]);
+const residentVariableCommands=new Map([['add-struct-field','add_struct_field'],['add','set_initializer'],['set-initializer','set_initializer'],['add-initializer','set_initializer'],['set-type','set_initializer'],['set-member-initializer','set_initializer']]);
 
 type StatusImage={registry:Registry;operations:Operation[];isolation:Awaited<ReturnType<typeof isolationState>>};
 class StatusObservationChanged extends DomainError {
@@ -1141,8 +1141,7 @@ export class EngineeringService {
         try{
           const obj=residentObject(image.state,a.objectId,a.applicationId);
           if(obj.contentHash!==a.expectedHash)throw Error('Object version differs');
-          // residentObject checked the complete snapshot for direct children.
-          literalPatch=planResidentInitializer(obj,a,[]).patch;
+          literalPatch=residentInitializerPlan(image.state,obj,a).patch;
         }catch(e:any){throw new DomainError('conflict','INITIALIZER_NOT_EDITABLE',e.message);}
         return this.bridge(op,command,s,{...a,literalPatch});
       }

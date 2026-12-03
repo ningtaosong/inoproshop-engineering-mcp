@@ -405,23 +405,23 @@ def struct_fields(raw,name):
     source=source_text(raw).replace('\r\n','\n').replace('\r','\n');code=struct_code(source)
     match=re.match(r'\s*TYPE\s+'+re.escape(name)+r'\s*:\s*STRUCT\s+(.+?)\s*END_STRUCT\s+END_TYPE\s*\Z',code,re.I|re.S)
     if not match:raise Rejection('Complete nonempty ordinary STRUCT required')
-    rows=match.group(1).split(';');seen=set();first=None;offset=match.start(1)
+    rows=match.group(1).split(';');types={};first=None;offset=match.start(1)
     if rows[-1].strip() or len(rows)<2:raise Rejection('Missing field delimiter')
     for row in rows[:-1]:
         field=re.match(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(BOOL|DINT|TIME)\s*(?::=\s*(.+?))?\s*\Z',row,re.I|re.S)
-        if not field or field.group(1).lower() in seen:raise Rejection('Duplicate or unsupported existing field')
-        struct_field_name(field.group(1));seen.add(field.group(1).lower())
+        if not field or field.group(1).lower() in types:raise Rejection('Duplicate or unsupported existing field')
+        struct_field_name(field.group(1));types[field.group(1).lower()]=field.group(2).upper()
         if first is None:first=offset+field.start(1)
         offset+=len(row)+1
         value=field.group(3);typ=field.group(2).upper()
         if value is not None and not valid_scalar_literal(typ,value):raise Rejection('Unsupported existing scalar initializer')
-    return source,code,seen,first
+    return source,code,types,first
 
 def plan_struct_field(obj,args):
     if obj['objectType']!='structure' or args.get('action')!='add-struct-field' or args.get('type') not in ('BOOL','DINT','TIME') or any(k in args for k in ('initializer','section','expectedOldInitializer','expectedOldType','memberName','typeObjectId','expectedTypeHash','declaration','implementation')):raise Rejection('Only uninitialized scalar field addition supported')
     name=args['name'];struct_field_name(name)
-    raw=obj['declaration'];source,code,seen,first=struct_fields(raw,obj['path'][-1])
-    if name.lower() in seen or name.lower()==obj['path'][-1].lower():raise Rejection('Field already exists or conflicts with DUT name')
+    raw=obj['declaration'];source,code,types,first=struct_fields(raw,obj['path'][-1])
+    if name.lower() in types or name.lower()==obj['path'][-1].lower():raise Rejection('Field already exists or conflicts with DUT name')
     close=re.search(r'\bEND_STRUCT\s+END_TYPE\s*\Z',code,re.I).start()
     line=source.rfind('\n',0,close)+1;own_line=bool(re.match(r'^[ \t]*\Z',source[line:close]))
     at=line if own_line else close
@@ -603,12 +603,12 @@ class ResidentSession(object):
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
                     action=args.get('action')
-                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer','set-type')
+                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer','set-type','set-member-initializer')
                         or (action not in ('add','set-type') and 'type' in args)
                         or (action!='set-type' and 'expectedOldType' in args)
                         or ('section' in args and (action=='set-type' or obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
                             or (action=='set-initializer' and 'expectedOldInitializer' not in args)))
-                        or any(k in args for k in ('memberName','typeObjectId','expectedTypeHash'))
+                        or (action!='set-member-initializer' and any(k in args for k in ('memberName','typeObjectId','expectedTypeHash')))
                         or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
                         raise Rejection('Initializer target or version differs')
                     patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
@@ -632,6 +632,17 @@ class ResidentSession(object):
                     elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old
                           or raw[offset:offset+len(old)*2]!=old.encode('utf-16-le')):
                         raise Rejection('Native initializer span differs from plan')
+                    if action=='set-member-initializer':
+                        dut=object_data(before,args['typeObjectId'],aid)
+                        type_name=dut['path'][-1].lower()
+                        matches=[n for n in before['nodes'].values() if n['applicationId']==aid and n['path'] and n['path'][-1].lower()==type_name]
+                        if dut['objectType']!='structure':raise Rejection('Root STRUCT required')
+                        fields=struct_fields(dut['declaration'],dut['path'][-1])[2]
+                        field_type=fields.get(args['memberName'].lower())
+                        if (obj['objectType']!='gvl' or dut['path'][:-1]!=before['nodes'][aid]['path']
+                            or len(matches)!=1 or dut['contentHash']!=args['expectedTypeHash'] or args.get('expectedOldInitializer')!=old
+                            or not valid_scalar_literal(field_type,old) or not valid_scalar_literal(field_type,new)):
+                            raise Rejection('Member type binding or literal differs')
                     prefix=raw[:offset]
                     if action=='set-type':
                         pos=patch.get('typeStart');old_type=args.get('expectedOldType');target=args.get('type')

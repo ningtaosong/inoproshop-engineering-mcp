@@ -13,6 +13,39 @@ class InitializerCases(unittest.TestCase):
         self.fx.setUp()
         self.item = self.fx.fixture.item
 
+    def configure_member(self):
+        self.configure(True)
+        self.item.textual_declaration.text = (u'VAR_GLOBAL\r\n (* 中文 😀 7 *)\r\n'
+            u' Copy : ST_Config := (Count := 7);\r Config2 : ST_Config := (Count := (* 7 *) 7, Ready := TRUE, Delay := T#5s);\nEND_VAR')
+        self.dut = type(self.item)(f.OTHER, 'ST_Config', f.c.STRUCT,
+            decl='TYPE ST_Config : STRUCT Count : DINT; Ready : BOOL; Delay : TIME; END_STRUCT END_TYPE')
+        self.fx.adapter.project.get_children(False)[0].children.append(self.dut)
+        return self.dut
+
+    def test_member_type_bound_to_native_object_before_write(self):
+        self.configure_member()
+        dut = self.fx.call('read', objectId=f.OTHER)['data']
+        read = self.fx.call('read', objectId=f.OBJ)['data']
+        raw = read['declaration']
+        pos = raw.index('7, Ready')
+        expected = raw[:pos] + '-17' + raw[pos+1:]
+        patch = dict(start=len(raw[:pos].encode('utf-16-le'))//2, before='7', after='-17',
+                     declarationHash=hashlib.sha256(expected.encode('utf-8')).hexdigest())
+        args = dict(action='set-member-initializer', objectId=f.OBJ, name='Config2', memberName='Count',
+                    expectedOldInitializer='7', initializer='-17', typeObjectId=f.OTHER, expectedTypeHash=dut['contentHash'],
+                    expectedHash=read['contentHash'], expectedSnapshot=read['snapshot'], expectedDiskHash=read['diskHash'],
+                    expectedResidentVersion=read['residentVersion'], literalPatch=patch)
+        for wrong in [dict(typeObjectId=f.OBJ),dict(expectedTypeHash='0'*64),dict(memberName='Missing'),
+                      dict(memberName='Ready'),dict(expectedOldInitializer='8')]:
+            result = self.fx.call('set_initializer', **dict(args, **wrong))
+            self.assertEqual(result['status'], 'conflict', result)
+        self.assertEqual(self.fx.saves, 0)
+        self.assertEqual(self.fx.adapter.attempts['replace'], 0)
+        result = self.fx.call('set_initializer', **args)
+        self.assertEqual(result['status'], 'succeeded', result)
+        self.assertEqual(self.item.textual_declaration.text, expected)
+        self.assertEqual(self.fx.saves, 1)
+
     def configure(self, gvl):
         header = 'PROGRAM Logic\r\nVAR'
         if gvl:
