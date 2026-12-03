@@ -8,7 +8,7 @@ export function withoutResidentExtension(schema){
   p.expectedCall.description='task_inspect 目标调用的完整 raw 数组，保留原名称、原备注。';
  }
  // Only the 0.43 STRUCT action/conditional initializer extension is projected.
- // Runtime old-action requiredness is tested separately; output is never projected.
+ // Runtime requiredness and the historical object_list output projection are tested separately.
  if(p.action?.enum?.includes('add-struct-field')&&p.initializer&&p.expectedResidentVersion){
   p.action.enum=p.action.enum.filter(x=>x!=='add-struct-field');delete p.expectedResidentVersion;
   schema.required.push('initializer');

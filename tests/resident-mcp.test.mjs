@@ -442,10 +442,11 @@ for(const event of ['spawn-error','immediate-exit','close-without-exit'])test('r
  await assert.rejects(channel.execute(req,path.join(root,'other'),async()=>{}));assert.equal(launches,1);
 });
 
-test('main 0.38 input projection excludes documented resident and STRUCT additions only; outputs unchanged',async()=>{
+test('main 0.38 input projection and pre-0.43.3 object output retain earlier contracts',async()=>{
+ const {beforeEmbeddedObjectTypes}=await import('./contract-projection.mjs');
  const {z}=await import('zod'),{withoutResidentExtension}=await import('./contract-compatibility.mjs');
  const base=JSON.parse(await fs.readFile('tests/fixtures/resident-main-0380-contracts.json','utf8'));
- for(const row of base.tools){assert.equal(hash(withoutResidentExtension(z.toJSONSchema(schemas[row.name],{io:'input'}))),row.input,row.name+' input');assert.equal(hash(z.toJSONSchema(outputSchemas[row.name])),row.output,row.name+' output');}
+ for(const row of base.tools){assert.equal(hash(withoutResidentExtension(z.toJSONSchema(schemas[row.name],{io:'input'}))),row.input,row.name+' input');assert.equal(hash(beforeEmbeddedObjectTypes(row.name,z.toJSONSchema(outputSchemas[row.name]))),row.output,row.name+' output');}
 });
 
 for(const mutate of [s=>s.openedProjects['0'].handle=2,s=>s.openedProjects['0'].primary='true',s=>s.thread=null,s=>s.nodes[OBJ].declaration=4,s=>s.applications.push(APP)])test('malformed ownership/source coverage never produces dependency version',()=>{const s=state('x');mutate(s);assert.throws(()=>deps(s));});
