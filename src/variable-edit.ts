@@ -114,7 +114,7 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
   }
   if(edit.section&&blocks.length!==1)throw new Error('Ambiguous or missing declaration block');
   if(edit.section&&blocks[0].unsupportedHeader)throw new Error('Unsupported declaration block modifier or attribute');
-  if(residentScalar&&(edit.section||blocks.length!==1||blocks[0].unsupportedHeader))
+  if(residentScalar&&!edit.section&&(blocks.length!==1||blocks[0].unsupportedHeader))
     throw new Error('Resident initializer requires one ordinary VAR or VAR_GLOBAL block');
   if(edit.action==='set-type'){
     if(edit.section||kind==='gvl'&&section!=='VAR_GLOBAL'||kind!=='gvl'&&section!=='VAR')
@@ -190,11 +190,11 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
 }
 
 // Offsets sent to IronPython address UTF-16 units in the original native text.
-export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit){
+export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit,directChildNames?:string[]){
   const kind=obj.objectType;
   if(kind!=='st_pou'&&kind!=='function_block'&&kind!=='gvl')throw Error('Ordinary root ST POU or GVL required');
   if(!['add','set-initializer','add-initializer'].includes(edit.action)||!edit.expectedResidentVersion)throw Error('Current resident scalar edit required');
-  const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit);
+  const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit,directChildNames);
   let start=0;
   for(let i=0;i<plan.range.startOffset;i++)start+=raw.startsWith('\r\n',start)?2:1;
   let after=plan.after;

@@ -105,6 +105,21 @@ class InitializerCases(unittest.TestCase):
             alter(args)
         return self.fx.call('set_initializer', **args), expected
 
+    def test_fb_interface_set_requires_matching_old_literal(self):
+        self.configure(False)
+        decl = self.item.textual_declaration
+        decl.text = decl.text.replace('PROGRAM Logic\r\nVAR', 'FUNCTION_BLOCK Logic\r\nVAR_INPUT')
+        for options in [dict(section='VAR_INPUT'), dict(section='VAR_INPUT', expectedOldInitializer='TRUE'),
+                        dict(section='VAR_IN_OUT', expectedOldInitializer='FALSE')]:
+            result, _ = self.edit('A','FALSE','TRUE',lambda a: a.update(options))
+            self.assertEqual(result['status'], 'conflict', result)
+        self.assertEqual(self.fx.saves, 0)
+        self.assertEqual(self.fx.adapter.attempts['replace'], 0)
+        result, expected = self.edit('A','FALSE','TRUE',lambda a: a.update(section='VAR_INPUT', expectedOldInitializer='FALSE'))
+        self.assertEqual(result['status'], 'succeeded', result)
+        self.assertEqual(decl.text, expected)
+        self.assertEqual(self.fx.saves, 1)
+
     def test_native_new_scalar_rows(self):
         for gvl in (False, True):
             self.configure(gvl)

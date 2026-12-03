@@ -49,7 +49,7 @@ test('field-add rejects legacy initializer arguments and missing resident versio
  const result=schemas.variable_edit.safeParse(request);assert.equal(result.success,false);
  assert.ok(result.error.issues.length>0);
 });
-test('resident scalar initializer uses the existing input fields and excludes interface and type changes',()=>{
+test('resident scalar initializer accepts the two FB sections and preserves per-action argument constraints',()=>{
  const id='10000000-0000-4000-8000-000000000001',hash='a'.repeat(64);
  const args={requestId:'set',projectId:id,applicationId:id,objectId:id,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:'set-initializer',name:'Active',initializer:'TRUE',expectedResidentVersion:hash};
  assert.ok(schemas.variable_edit.safeParse(args).success);
@@ -57,11 +57,17 @@ test('resident scalar initializer uses the existing input fields and excludes in
  assert.ok(schemas.variable_edit.safeParse(add).success);
  const create={...args,action:'add',type:'BOOL'};
  assert.ok(schemas.variable_edit.safeParse(create).success);
- for(const change of [{section:'VAR_INPUT'},{section:'VAR_OUTPUT'},{type:undefined},{type:'REAL'},{initializer:undefined},{expectedOldInitializer:'FALSE'},{memberName:'x'}])
+ for(const section of ['VAR_INPUT','VAR_OUTPUT']){
+  assert.ok(schemas.variable_edit.safeParse({...create,section}).success);
+  assert.ok(schemas.variable_edit.safeParse({...add,section}).success);
+  assert.ok(schemas.variable_edit.safeParse({...args,section,expectedOldInitializer:'FALSE'}).success);
+  assert.equal(schemas.variable_edit.safeParse({...args,section}).success,false);
+ }
+ for(const change of [{section:'VAR'},{section:'VAR_IN_OUT'},{type:undefined},{type:'REAL'},{initializer:undefined},{expectedOldInitializer:'FALSE'},{memberName:'x'}])
   assert.equal(schemas.variable_edit.safeParse({...create,...change}).success,false);
- for(const change of [{section:'VAR_INPUT'},{type:'BOOL'},{expectedOldInitializer:'FALSE'},{literalPatch:{start:1}}])
+ for(const change of [{section:'VAR_GLOBAL'},{type:'BOOL'},{expectedOldInitializer:'FALSE'},{literalPatch:{start:1}}])
   assert.equal(schemas.variable_edit.safeParse({...add,...change}).success,false);
- for(const change of [{section:'VAR_INPUT',expectedOldInitializer:'FALSE'},{type:'BOOL'},{literalPatch:{start:1}}])
+ for(const change of [{action:'set-type',section:'VAR_INPUT',type:'DINT',expectedOldType:'BOOL',expectedOldInitializer:'FALSE'},{type:'BOOL'},{literalPatch:{start:1}}])
   assert.equal(schemas.variable_edit.safeParse({...args,...change}).success,false);
  const {expectedResidentVersion,...batch}=args;
  assert.ok(schemas.variable_edit.safeParse({...batch,section:'VAR_INPUT',expectedOldInitializer:'FALSE'}).success);

@@ -903,6 +903,76 @@ test('resident exit after completed response does not rewrite previous success',
 });
 
 const scalarCases=[['Active','BOOL','FALSE','TRUE'],['Count','DINT','7','-2147483648'],['Delay','TIME','T#3s','T#60000ms']];
+const interfaceRows=[
+ ['VAR_INPUT','In','\r\n'],['VAR_OUTPUT','Out','\n']
+];
+const interfaceBlock=(section,prefix,eol)=>[
+ section,'  (* 中文 😀 END_VAR; *)','  '+prefix+'Ready : BOOL := FALSE;',
+ '  '+prefix+'Count : DINT; // Count','END_VAR'
+].join(eol);
+const fbDeclaration='FUNCTION_BLOCK Logic\r\n'+interfaceRows.map(row=>interfaceBlock(...row)).join('\r\n')+'\r\nVAR\r\n Local : TIME;\r\nEND_VAR';
+for(const [section,prefix,eol] of interfaceRows)for(const action of ['add','set-initializer','add-initializer']){
+ test('resident FB interface '+section+' '+action+' saves only the authorized edit',async t=>{
+  const f=await initializerFixture(t);
+  f.n.state.nodes[OBJ].declaration=fbDeclaration;
+  const before=await f.read(),id=randomUUID(),args={action,section};
+  let name,value,from,to;
+  if(action==='add'){
+   name=prefix+'Delay';value='T#60000ms';args.type='TIME';
+   from='  '+prefix+'Count : DINT; // Count'+eol;to=from+'  '+name+' : TIME := '+value+';'+eol;
+  }else if(action==='set-initializer'){
+   name=prefix+'Ready';value='TRUE';args.expectedOldInitializer='FALSE';
+   from=name+' : BOOL := FALSE';to=name+' : BOOL := TRUE';
+  }else{
+   name=prefix+'Count';value='-2147483648';from=name+' : DINT;';to=name+' : DINT := '+value+';';
+  }
+  assert.equal(before.data.objectType,'function_block');
+  const result=await f.set(before,id,name,value,args);
+  assert.equal(result.status,'succeeded',result.message);assert.equal(result.data.saveCalls,1);
+  assert.equal(result.data.closed,false);assert.equal(result.data.compileCalls,0);
+  assert.equal((await f.set(before,id,name,value,args)).operationId,result.operationId);
+  const read=await f.read();assert.equal(read.data.declaration,fbDeclaration.replace(from,to));
+  assert.equal(read.data.implementation,before.data.implementation);
+  assert.equal(read.data.diskHash,digest(await fs.readFile(f.file)));
+  const again=await f.set(read,randomUUID(),name,value,action==='set-initializer'?{...args,expectedOldInitializer:value}:args);
+  assert.equal(again.status,action==='set-initializer'?'succeeded':'conflict');
+  assert.equal(f.n.writes,1);assert.equal(f.n.saves,1);assert.equal(f.n.launches,1);
+ });
+}
+test('resident FB interface rejects ambiguous blocks, names, old values and stale versions before writing',async t=>{
+ const f=await initializerFixture(t),obj=f.n.state.nodes[OBJ];
+ const unterminated=fbDeclaration.replace('\r\nEND_VAR\r\nVAR_OUTPUT','\r\nVAR_OUTPUT');
+ assert.ok(unterminated.includes('(* 中文 😀 END_VAR; *)'));
+ assert.equal(unterminated.includes('\r\nEND_VAR\r\nVAR_OUTPUT'),false);
+ const add={action:'add',section:'VAR_INPUT',type:'BOOL'},set={action:'set-initializer',section:'VAR_INPUT',expectedOldInitializer:'FALSE'};
+ for(const [raw,edit,name] of [
+  [fbDeclaration+'\nVAR_INPUT RETAIN\nEND_VAR',add,'Fresh'],
+  [fbDeclaration.replace('VAR_OUTPUT','VAR_INPUT'),add,'Fresh'],
+  [fbDeclaration.replace('VAR_INPUT','VAR_INPUT CONSTANT'),set,'InReady'],
+  [unterminated,add,'Fresh'],
+  [fbDeclaration,add,'outCount'],
+  [fbDeclaration.replace('OutReady','inready'),set,'InReady'],
+  [fbDeclaration,{...set,expectedOldInitializer:'TRUE'},'InReady'],
+  [fbDeclaration.replace('FUNCTION_BLOCK','PROGRAM'),add,'Fresh'],
+  ...['expectedSnapshot','expectedHash','expectedResidentVersion','expectedDiskHash'].map(k=>[fbDeclaration,{...add,[k]:'f'.repeat(64)},'Fresh'])
+ ]){
+  obj.declaration=raw;
+  const read=await f.read(),count=f.n.requests.length;
+  assert.equal((await f.set(read,randomUUID(),name,'TRUE',edit)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+test('resident FB interface keeps an uncertain automatic save frozen',async t=>{
+ const f=await initializerFixture(t);f.n.state.nodes[OBJ].declaration=fbDeclaration;
+ const read=await f.read(),id=randomUUID(),args={action:'add-initializer',section:'VAR_OUTPUT'};
+ f.n.fault='save-read-mismatch';
+ const result=await f.set(read,id,'OutCount','7',args);
+ assert.equal(result.status,'unknown');
+ assert.equal((await f.set(read,id,'OutCount','7',args)).operationId,result.operationId);
+ assert.notEqual((await f.set(read,randomUUID(),'OutCount','7',args)).status,'succeeded');
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,1);
+});
 for(const gvl of [false,true])test('resident scalar add keeps original text and saves each new variable '+(gvl?'GVL':'POU'),async t=>{
  const f=await initializerFixture(t,gvl);
  let read=await f.read(),expected=read.data.declaration;

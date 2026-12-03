@@ -605,7 +605,9 @@ class ResidentSession(object):
                     action=args.get('action')
                     if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer')
                         or (action!='add' and 'type' in args)
-                        or any(k in args for k in ('section','expectedOldType','memberName','typeObjectId','expectedTypeHash'))
+                        or ('section' in args and (obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
+                            or (action=='set-initializer' and 'expectedOldInitializer' not in args)))
+                        or any(k in args for k in ('expectedOldType','memberName','typeObjectId','expectedTypeHash'))
                         or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
                         raise Rejection('Initializer target or version differs')
                     patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']

@@ -75,7 +75,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
   if(a.expectedResidentVersion!==version||a.expectedHash!==obj.contentHash)throw Error('Write target version differs');
   let unchanged:boolean;
   if(request.command==='set_initializer'){
-   const plan=planResidentInitializer(obj,a);
+   const plan=planResidentInitializer(obj,a,[]);
    if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(a.literalPatch,plan.patch))throw Error('Initializer preconditions differ');
    unchanged=plan.declaration===obj.declaration;
   }else{
