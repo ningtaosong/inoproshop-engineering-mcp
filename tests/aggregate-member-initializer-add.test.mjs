@@ -1,4 +1,4 @@
-import {beforeStructFieldInput} from './contract-projection.mjs';
+import {beforeStructFieldInput,beforeEmbeddedObjectTypes} from './contract-projection.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
@@ -181,7 +181,7 @@ test('historical aggregate action contract projection; additive struct action ch
   const input=beforeStructFieldInput(name,z.toJSONSchema(schemas[name]));
   if(name==='variable_edit')input.properties.action.enum=input.properties.action.enum.filter(x=>!['add-member-initializer','add-initializer'].includes(x));
   assert.equal(digest(JSON.stringify(input)),entry.input,name+' input');
-  assert.equal(digest(JSON.stringify(z.toJSONSchema(outputSchemas[name]))),entry.output,name+' output');
+  assert.equal(digest(JSON.stringify(beforeEmbeddedObjectTypes(name,z.toJSONSchema(outputSchemas[name])))),entry.output,name+' output');
  }
  const f={...action,requestId:randomUUID(),projectId:randomUUID(),applicationId:app,objectId:obj,typeObjectId:obj2,expectedTypeHash:'a'.repeat(64),expectedHash:'a'.repeat(64),expectedSnapshot:'a'.repeat(64),expectedDiskHash:'a'.repeat(64)};
  assert(schemas.variable_edit.safeParse(f).success);
