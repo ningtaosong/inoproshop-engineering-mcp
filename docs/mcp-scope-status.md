@@ -56,7 +56,7 @@ main 当前为 0.51.0 候选版。已在同一常驻工程中验证 Application 
 | `io_mapping_inspect` | 原路线 S8b | [已验 AM610 HIGH_SPEED_IO 连接器 2 只读查询](io-mapping-inspect.md) |
 | `device_inspect` | 0.17 既有基线 | 目标设备的可访问身份、连接器和离线参数，不等于完整配置 |
 | `pou_create` | 0.17 既有基线 | 根级 ST POU 创建；PROGRAM 不自动绑定任务，FUNCTION 返回类型有限定 |
-| `declaration_create` | 0.17 既有基线 | 根 GVL／结构体及[限定枚举](enum-dut.md)、[一维数组 DUT](array-dut.md) |
+| `declaration_create` | 批处理已交付，0.52.0 常驻根声明创建分支待验 | 根 GVL／结构体及[限定枚举](enum-dut.md)、[一维数组 DUT](array-dut.md) |
 | `method_create` | 原路线 S2a | [PUBLIC ST Method](methods.md)，void／DINT |
 | `property_create` | 原路线 S2b | [PUBLIC DINT Property/Get/Set](properties.md)，不自动改造已有属性 |
 | `code_apply_change` | 0.17 既有基线 | 受保护的限定源码修改，子对象范围见各专题，不是任意工程配置写入 |

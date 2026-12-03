@@ -3,7 +3,7 @@ import path from 'node:path';
 import {spawn,execFile,type ChildProcess} from 'node:child_process';
 import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
-import {DomainError,replySchema,pouHeaderParts,type Reply} from './contracts.js';
+import {DomainError,replySchema,pouHeaderParts,declarationMatches,type Reply} from './contracts.js';
 import {digest,codeHash,pathKey,readJson} from './storage.js';
 import {exclusiveJson,errorDetails} from './exit-journal.js';
 import {probeProcess,sameProcess,type ProcessIdentity,type ProcessProbe} from './lease-process.js';
@@ -41,10 +41,11 @@ const supportedStParts=(parts:unknown)=>equal(parts,[ST_PART])||equal(parts,[VAR
 export function residentObject(state:any,oid:string,aid:string){
  const r=state.nodes[oid];
  if(r?.applicationId===aid&&r.parentId===aid&&state.applications.includes(aid)&&[STRUCT_NATIVE,'ffbfa93a-b94d-45fc-a329-229860183b1d'].includes(r.nativeTypeId)&&typeof r.declaration==='string'&&r.implementation===null&&r.embeddedObjectTypes.length===0&&!Object.values<any>(state.nodes).some(n=>n.parentId===oid)){
-  const structure=r.nativeTypeId===STRUCT_NATIVE;
-  if(structure)structFields(r.declaration,r.path.at(-1));
-  else if(!r.path.at(-1)||!equal(r.path.slice(0,-1),state.nodes[aid].path))throw Error('GVL path differs from its Application');
-  return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,language:'ST',objectType:structure?'structure':'gvl',hasImplementation:false,declaration:r.declaration,implementation:'',contentHash:codeHash(r.declaration,'')};
+  const name=r.path.at(-1);
+  if(!name||!equal(r.path.slice(0,-1),state.nodes[aid].path))throw Error('Declaration path differs from its Application');
+  const objectType=r.nativeTypeId===STRUCT_NATIVE?['structure','enum','array'].find(kind=>declarationMatches(kind,name,r.declaration)):'gvl';
+  if(!objectType)throw Error('Unsupported native DUT declaration');
+  return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,language:'ST',objectType,hasImplementation:false,declaration:r.declaration,implementation:'',contentHash:codeHash(r.declaration,'')};
  }
  if(!r||r.applicationId!==aid||r.parentId!==aid||!state.applications.includes(aid)||r.nativeTypeId!=='6f9dac99-8de1-4efc-8465-68ac443b7d08'||!supportedStParts(r.embeddedObjectTypes)||typeof r.declaration!=='string'||typeof r.implementation!=='string'||Object.values<any>(state.nodes).some(n=>n.parentId===oid))throw Error('Not a supported root ST POU');
  const {match:header}=pouHeaderParts(r.declaration);
@@ -59,6 +60,7 @@ export function residentInitializerPlan(state:any,obj:ReturnType<typeof resident
     !equal(dut.path.slice(0,-1),state.nodes[a.applicationId].path)||
     Object.values<any>(state.nodes).filter(n=>n.applicationId===a.applicationId&&n.path.at(-1)?.toLowerCase()===name.toLowerCase()).length!==1)
   throw Error('Current unique Application root GVL and STRUCT type binding required');
+ structFields(dut.declaration,name);
  const plan=planMemberInitializerEdit(obj.declaration,dut.declaration,obj.path.at(-1),name,a);
  const start=rawDeclarationOffset(obj.declaration,plan.range.startOffset),end=start+plan.before.length;
  if(a.action==='add-member-initializer' ? obj.declaration[start]!==')' : obj.declaration.slice(start,end)!==plan.before)
@@ -72,7 +74,7 @@ export async function verifyResidentCompletion(request:any,result:Reply,director
  const data=result.data as any,e=data?.residentEvidence,completed=await readJson(path.join(directory,'completed.json'));
  if(result.operationId!==request.operationId||result.requestId!==request.requestId||e?.requestHash!==residentHash(request)||e?.launchId!==request.launchId||e?.sequence!==request.sequence||!equal(e?.processIdentity,{pid:identity.pid,startId:identity.startId})||e?.requestCompleted!==true||e?.ideExitRequested!==false||!equal(completed,{launchId:request.launchId,sequence:request.sequence,processIdentity:e.processIdentity,requestHash:e.requestHash,resultHash:residentHash(result)}))throw Error('Resident completion/request/instance binding differs');
  if(result.status!=='succeeded'){if(data?.recoverableRejection===true&&(result.status!=='conflict'||data.firstError?.dispatched!==false||data.secondaryErrors?.length!==0||await readJson(path.join(directory,'dispatch.json'))))throw Error('Unproven zero-dispatch rejection');return;}
- const ownSave=['change','add_struct_field','set_initializer','create_pou'].includes(request.command)&&request.savePolicy===SAVE_POLICY&&data.memoryModified===true;
+ const ownSave=['change','add_struct_field','set_initializer','create_pou','create_declaration'].includes(request.command)&&request.savePolicy===SAVE_POLICY&&data.memoryModified===true;
  if(data.saved!==ownSave||data.saveCalls!==(ownSave?1:0)||data.closed!==false||data.reopened!==false||['closeCalls','exitCalls'].some(k=>data[k]!==0)||data.compileCalls!==(request.command==='build'?1:0)||data.sessionMode!=='resident')throw Error('Resident lifecycle evidence differs');
 }
 export async function verifyResidentResult(request:any,result:Reply,directory:string,identity:ProcessIdentity) {
@@ -83,7 +85,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  if(before.diskHash!==request.diskHash)throw Error('Disk changed between dispatch and native read');
  let final=before.state,finalDeps=deps,finalDisk=before.diskHash;
  if(request.command==='build'){final=await verifyResidentBuild(request,data,directory,before,version);finalDeps=residentDependencies(final);}
- if(request.command==='add_struct_field'||request.command==='create_pou'){
+ if(request.command==='add_struct_field'||request.command==='create_pou'||request.command==='create_declaration'){
   const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
  }
  if(request.command==='change'||request.command==='set_initializer'){
@@ -110,11 +112,11 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  const aid=request.args.applicationId??(applications.length===1?applications[0].applicationId:undefined);
  if(!aid||data.applicationId!==aid||!equal(data.applications,applications))throw Error('Application identity differs');
  if(['read','change','add_struct_field','set_initializer'].includes(request.command)){const obj=residentObject(final,request.args.objectId,aid);for(const [k,v] of Object.entries(obj))if(!equal(data[k],v))throw Error('Object result differs: '+k);}
- if(request.command==='create_pou'){
+ if(request.command==='create_pou'||request.command==='create_declaration'){
   const a=request.args,factory=await readJson(path.join(directory,'factory.json'));
   const obj=residentObject(final,factory.objectId,aid);
-  const expected={...obj,created:true,name:a.name,parentId:aid,beforeSnapshot:a.expectedSnapshot,pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header'};
-  if(data.returnType!==a.returnType||Object.entries(expected).some(([key,value])=>!equal(data[key],value)))throw Error('Created POU result differs from its verified native identity');
+  const expected={...obj,created:true,name:a.name,parentId:aid,beforeSnapshot:a.expectedSnapshot,...(request.command==='create_pou'?{pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header'}:{objectType:a.objectType})};
+  if(data.returnType!==a.returnType||Object.entries(expected).some(([key,value])=>!equal(data[key],value)))throw Error('Created object result differs from its verified native identity');
  }
  if(request.command==='list'){
   const rows:any[]=[],excluded:any[]=[];for(const id of Object.keys(before.state.nodes).sort()){const r=before.state.nodes[id];if(r.applicationId!==aid)continue;try{rows.push(residentObject(before.state,id,aid));}catch{excluded.push({objectId:id,path:r.path});}}
@@ -198,11 +200,11 @@ export class ResidentChannel {
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
    if(fileIdentity!==this.originalFileId)throw new DomainError('conflict','RESIDENT_FILE_REPLACED','原工程文件身份跨请求变化，停止此会话');
    const envelope={...request,directory,launchId:this.launchId,sequence:++this.sequence,diskHash,fileIdentity,
-    ...(['change','add_struct_field','set_initializer','create_pou'].includes(request.command)?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};
+    ...(['change','add_struct_field','set_initializer','create_pou','create_declaration'].includes(request.command)?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};
    await exclusiveJson(path.join(directory,'request.json'),envelope);await publishQueue(path.join(this.root!,'request-'+this.sequence+'.json'),envelope);
    let authorized=false;
    const authorize=async()=>{
-    if(!['change','add_struct_field','set_initializer','create_pou'].includes(request.command)||authorized)return;
+    if(!['change','add_struct_field','set_initializer','create_pou','create_declaration'].includes(request.command)||authorized)return;
     const ready=await readJson(path.join(directory,'save-ready.json'));if(!ready)return;
     const written=await verifyWrittenState(envelope,directory);
     if(!equal(ready,saveReady(envelope,written)))throw Error('Save-ready binding differs');
