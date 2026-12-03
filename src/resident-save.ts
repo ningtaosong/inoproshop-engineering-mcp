@@ -1,7 +1,7 @@
 import path from 'node:path';
-import {pouDeclarationMatches,declarationMatches,arrayBounds,methodDeclarationMatches} from './contracts.js';
+import {pouDeclarationMatches,declarationMatches,arrayBounds,propertyHeader,getterDeclarationMatches,methodDeclarationMatches} from './contracts.js';
 import {readJson,codeHash} from './storage.js';
-import {residentHash,residentDependencies,residentVersion,residentObject,residentMethod,residentMethodParent,residentEditTarget,residentInitializerPlan} from './resident.js';
+import {residentHash,residentDependencies,residentVersion,residentObject,residentMethod,residentMethodParent,residentPropertyTree,residentEditTarget,residentInitializerPlan} from './resident.js';
 import {buildStateView} from './resident-build.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
 
@@ -18,7 +18,35 @@ export async function verifyWrittenState(request:any,directory:string) {
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  const expected=structuredClone(deps);let action:string,insertion:any;
- if(request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'){
+ if(request.command==='create_property'){
+  const fb=residentMethodParent(before.state,a.parentId,a.applicationId),h=propertyHeader(a.declaration,true);
+  if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||a.expectedParentHash!==fb.contentHash||
+     ![undefined,'read-only'].includes(a.propertyMode)||a.access!=='PUBLIC'||a.propertyType!=='DINT'||!h||h.name.toLowerCase()!==a.name.toLowerCase()||
+     'setImplementation' in a||'setDeclaration' in a||!getterDeclarationMatches(a.getDeclaration)||typeof a.getImplementation!=='string'||
+     Object.values<any>(before.state.nodes).some(n=>n.parentId===a.parentId&&n.path.at(-1)?.toLowerCase()===a.name.toLowerCase()))throw Error('Property creation target or versions differ');
+  const {state,objectId}=await readJson(path.join(directory,'factory.json'));
+  residentDependencies(state);
+  const p=state.nodes[objectId],tree=residentPropertyTree(state,objectId,a.applicationId,true);
+  if(p.parentId!==a.parentId||!equal(p.path,[...fb.path,a.name]))throw Error('Property factory parent differs');
+  const nodes={...before.state.nodes};
+  for(const id of [objectId,...tree.accessors.map(r=>r.objectId)]){
+   const n=state.nodes[id];
+   if(id in nodes||!equal(Object.keys(n).sort(),['applicationId','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path']))throw Error('Unexpected factory node');
+   nodes[id]=n;
+  }
+  if(!equal(pre.state,before.state)||!equal(state,{...before.state,nodes}))throw Error('Property factory changed other state');
+  const setter=tree.accessors.find(r=>r.name==='Set')?.objectId??null;
+  const intent=await readJson(path.join(directory,'accessor-removal-intent.json'));
+  if(setter){
+   if(!equal(intent,{propertyId:objectId,setId:setter,requestHash:residentHash(request)}))throw Error('Default Set removal binding differs');
+   delete nodes[setter];
+  }else if(intent)throw Error('Unexpected default Set removal intent');
+  if(!equal(await readJson(path.join(directory,'accessor-cleanup.json')),{state:{...before.state,nodes},removedSetId:setter}))throw Error('Default Set cleanup changed other state');
+  const getter=tree.accessors.find(r=>r.name==='Get')!.objectId;
+  nodes[objectId]={...p,declaration:a.declaration};nodes[getter]={...nodes[getter],declaration:a.getDeclaration,implementation:a.getImplementation};
+  if(!equal(after.state,{...before.state,nodes}))throw Error('Property/Get write changed other state');
+  expected.nodes[objectId]=nodes[objectId];expected.nodes[getter]=nodes[getter];action='create-property';
+ }else if(request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'){
   const isPou=request.command==='create_pou',isMethod=request.command==='create_method';
   const {state,objectId}=await readJson(path.join(directory,'factory.json'));
   const parent=before.state.nodes[a.parentId];
@@ -55,11 +83,12 @@ export async function verifyWrittenState(request:any,directory:string) {
    const plan=residentInitializerPlan(before.state,object,a);
    if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
    action=a.action;expected.nodes[a.objectId].declaration=plan.declaration;
-  }else if(request.command==='change'&&object.objectType==='method'){
+  }else if(request.command==='change'&&['method','property_get'].includes(object.objectType)){
+   if(a.objectType==='property_get'&&a.expectedDiskHash!==before.diskHash)throw Error('Get disk version differs');
    if(typeof a.implementation!=='string'||(object.declaration===a.declaration&&object.implementation===a.implementation))throw Error('Method save requires changed source');
    const node={...before.state.nodes[a.objectId],declaration:a.declaration,implementation:a.implementation};
    if(!equal(pre.state,before.state)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[a.objectId]:node}}))throw Error('Method edit changed other project state');
-   expected.nodes[a.objectId]=node;action='replace-method-text';
+   expected.nodes[a.objectId]=node;action=object.objectType==='property_get'?'replace-get-text':'replace-method-text';
   }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
    action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
   }else throw Error('Unsupported resident write');
