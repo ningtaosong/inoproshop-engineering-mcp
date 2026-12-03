@@ -247,6 +247,17 @@ class NativeProjectAdapter(object):
         self._owned()
         self.project.save()
 
+    def create_root_pou(self,aid,args):
+        from scriptengine import PouType,ImplementationLanguages
+        self._owned()
+        kind={'program':PouType.Program,'function_block':PouType.FunctionBlock,'function':PouType.Function}[args['pouType']]
+        parent=self.objects[aid]
+        if args['pouType']=='function':
+            item=parent.create_pou(args['name'],kind,ImplementationLanguages.st,args['returnType'])
+        else:
+            item=parent.create_pou(args['name'],kind,ImplementationLanguages.st)
+        return guid(item.guid)
+
     def replace_implementation(self,oid,value):
         self._owned()
         item=self.objects[oid]
@@ -437,6 +448,18 @@ def plan_struct_field(obj,args):
     offset=len(prefix.encode('utf-16-le'))//2
     return raw[:index]+added.replace(u'\n',newline)+raw[index:],dict(startOffset=offset,endOffset=offset,text=added)
 
+def pou_header(declaration):
+    source=re.sub(r'\(\*.*?\*\)',' ',declaration,flags=re.S)
+    source=re.sub(r'//[^\r\n]*',' ',source)
+    return re.match(r'\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b',source,re.I),source
+
+def matches_pou(args,declaration):
+    header,source=pou_header(declaration)
+    if not header or header.group(1).lower()!=args['pouType'] or header.group(2).lower()!=args['name'].lower():return False
+    if args['pouType']!='function':return 'returnType' not in args
+    result=re.match(r'\s*:\s*([^\r\n]+)',source[header.end():])
+    return args.get('returnType') in ('DINT','BOOL','INT','REAL','TIME') and result and result.group(1).strip().upper()==args['returnType']
+
 def object_data(state,oid,aid):
     row=state['nodes'].get(oid)
     if row is None or row['applicationId']!=aid or row['parentId']!=aid:raise Rejection('Only exact Application-root objects supported')
@@ -448,7 +471,7 @@ def object_data(state,oid,aid):
         return dict(objectId=oid,applicationId=aid,path=row['path'],nativeTypeId=row['nativeTypeId'],embeddedObjectTypes=[],language='ST',objectType='structure' if structure else 'gvl',hasImplementation=False,declaration=row['declaration'],implementation='',contentHash=digest([row['declaration'].replace('\r\n','\n').replace('\r','\n'),'']))
     if row['nativeTypeId']!=POU or not supported_st_parts(row['embeddedObjectTypes']) or row['declaration'] is None or row['implementation'] is None:raise Rejection('Native ST POU evidence missing')
     if any(x['parentId']==oid for x in state['nodes'].values()):raise Rejection('POU with child objects not supported')
-    m=re.match(r'^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b',row['declaration'],re.I)
+    m,_=pou_header(row['declaration'])
     if not m or m.group(2).lower()!=row['path'][-1].lower():raise Rejection('Ordinary same-name POU header required')
     d=row['declaration'];i=row['implementation']
     norm=lambda x:x.replace('\r\n','\n').replace('\r','\n')
@@ -569,7 +592,7 @@ class ResidentSession(object):
         dispatched=False;save_attempts=0;before=None;phase='admission'
         try:
             command=request['command'];args=request['args']
-            if command not in ('inspect','list','read','change','add_struct_field','set_initializer','build'):raise Rejection('Tool not adapted to resident mode')
+            if command not in ('inspect','list','read','change','add_struct_field','set_initializer','create_pou','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -596,9 +619,16 @@ class ResidentSession(object):
                 data.update(objects=[dict((k,v) for k,v in r.items() if k not in ('declaration','implementation')) for r in selected],total=len(rows),complete=True,nextOffset=offset+len(selected) if offset+len(selected)<len(rows) else None,excluded=excluded)
             if command in ('read','change','add_struct_field','set_initializer'):
                 obj=object_data(before,args['objectId'],aid);data.update(obj)
-            if command in ('change','add_struct_field','set_initializer'):
+            if command in ('change','add_struct_field','set_initializer','create_pou'):
                 insertion=None;planned=None
-                if command=='add_struct_field':
+                if command=='create_pou':
+                    if (args['parentId']!=aid or args['expectedSnapshot']!=digest(deps)
+                        or not re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,62}\Z',args['name']) or not matches_pou(args,args['declaration'])):
+                        raise Rejection('Current Application root, snapshot and matching POU declaration required')
+                    if any(n['nativeTypeId']!='f8a58466-d7f6-439f-bbb8-d4600e41d099' and n['path'][-1].lower()==args['name'].lower()
+                           and (n['applicationId']==aid or (n['applicationId'] is None and n['declaration'] is not None)) for n in before['nodes'].values()):
+                        raise Rejection('A visible object already has the requested name')
+                elif command=='add_struct_field':
                     if args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk:raise Rejection('Structure project or disk version changed')
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
@@ -666,30 +696,49 @@ class ResidentSession(object):
                     if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
                         raise Rejection('Native initializer result differs from the authorized declaration')
                 elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
-                if args.get('expectedResidentVersion')!=version or args.get('expectedHash')!=obj['contentHash']:raise Rejection('Current memory or disk differs; reread before deciding')
+                if args.get('expectedResidentVersion')!=version or (command!='create_pou' and args.get('expectedHash')!=obj['contentHash']):raise Rejection('Current memory or disk differs; reread before deciding')
                 self.publish('checkpoint.json',dict(request=request,state=before,diskHash=disk,residentVersion=version))
                 again=self.adapter.snapshot()
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
-                if dependencies(again)!=deps or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
+                if dependencies(again)!=deps or (command=='create_pou' and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
                 if (command=='change' and args['implementation']==obj['implementation']) or (command=='set_initializer' and planned==obj['declaration']):
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action=args['action'] if command=='set_initializer' else {'add_struct_field':'add-struct-field','change':'replace-implementation'}[command]
+                    action=args['action'] if command=='set_initializer' else {'add_struct_field':'add-struct-field','change':'replace-implementation','create_pou':'create-pou'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
-                    else:expected['nodes'][args['objectId']]['implementation']=args['implementation']
+                    elif command=='change':expected['nodes'][args['objectId']]['implementation']=args['implementation']
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
                     if insertion:dispatch['insertion']=insertion
                     self.publish('dispatch.json',dispatch)
                     self.admission()
                     if self.disk_hash()!=disk:raise Conflict('Disk changed at final dispatch gate')
                     dispatched=True;phase=action
-                    if planned is not None:self.adapter.replace_declaration(args['objectId'],planned)
-                    else:self.adapter.replace_implementation(args['objectId'],args['implementation'])
+                    if command=='create_pou':
+                        oid=self.adapter.create_root_pou(aid,args)
+                        factory=self.adapter.snapshot()
+                        self.publish('factory.json',dict(objectId=oid,state=factory))
+                        if oid in before['nodes']:raise ValueError('Factory returned an existing object')
+                        created=object_data(factory,oid,aid)
+                        if (not created['hasImplementation'] or created['path']!=before['nodes'][aid]['path']+[args['name']]
+                            or not matches_pou(args,created['declaration'])):raise ValueError('Factory POU identity or header differs')
+                        baseline=dict(before,nodes=dict(before['nodes']))
+                        baseline['nodes'][oid]=factory['nodes'][oid]
+                        if factory!=baseline:raise ValueError('Factory changed other project state')
+                        self.adapter.replace_declaration(oid,args['declaration'])
+                        self.adapter.replace_implementation(oid,args['implementation'])
+                        expected['nodes'][oid]=dict(factory['nodes'][oid],declaration=args['declaration'],implementation=args['implementation'])
+                    else:
+                        oid=args['objectId']
+                        if planned is not None:self.adapter.replace_declaration(oid,planned)
+                        else:self.adapter.replace_implementation(oid,args['implementation'])
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
+                    if command=='create_pou':
+                        baseline['nodes'][oid]=expected['nodes'][oid]
+                        if after!=baseline:raise ValueError('POU source or other project state changed')
                     check=dict(equal=expected==actual,expected=expected,actual=actual)
                     self.publish('verification.json',check)
                     if not check['equal'] or self.disk_hash()!=disk:raise ValueError('Written state cannot be confirmed')
@@ -717,7 +766,10 @@ class ResidentSession(object):
                     receipt=dict(scheme=request['savePolicy'],requestHash=digest(request),callHash=digest(call),returnedHash=digest(returned),firstReadHash=digest(first),secondReadHash=digest(second),beforeDiskHash=disk,afterDiskHash=second['diskHash'],projectHandle=after['projectHandle'],projectPath=after['projectPath'],snapshot=digest(actual),scope='all current unsaved project contents',reopened=False)
                     self.publish('save-receipt.json',receipt)
                     disk=second['diskHash'];self.edits+=1
-                    data.update(object_data(second['state'],args['objectId'],aid),snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
+                    data.update(object_data(second['state'],oid,aid),snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
+                    if command=='create_pou':
+                        data.update(created=True,parentId=aid,name=args['name'],beforeSnapshot=args['expectedSnapshot'],pouType=args['pouType'],pouTypeSource='native-pou-type-id-and-declaration-header')
+                        if args['pouType']=='function':data['returnType']=args['returnType']
             elif command=='build':
                 if args.get('targetKind','application')!='application' or args.get('expectedResidentVersion')!=version:raise Rejection('Build requires current memory version and actual Application')
                 self.adapter.prepare_build(aid)

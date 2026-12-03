@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {singleIdentifier} from './st-lex.js';
 
 export const CONTRACT = '1.0.0';
-export const VERSION = '0.50.0';
+export const VERSION = '0.51.0';
 // Creation whitelist only. Read metadata below deliberately retains string return types.
 export const FUNCTION_RETURN_TYPES = ['DINT','BOOL','INT','REAL','TIME'] as const;
 export const stateSchema = z.enum(['running','succeeded','failed','conflict','unsupported','unknown']);
@@ -413,9 +413,14 @@ export function functionBlockName(declaration:string):string|undefined {
   return /^\s*FUNCTION_BLOCK\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(source)?.[1];
 }
 // Header identity only; it is not a complete ST parser. Return type is read from the native declaration.
-export function pouHeader(declaration:string):{pouType:string;name:string;returnType?:string}|undefined {
+// Keep read-only POU identity available even when no return type is declared.
+export function pouHeaderParts(declaration:string) {
   const source=declaration.replace(/\(\*[\s\S]*?\*\)/g,' ').replace(/\/\/[^\r\n]*/g,' ');
   const m=/^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION)\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(source);
+  return {source,match:m};
+}
+export function pouHeader(declaration:string):{pouType:string;name:string;returnType?:string}|undefined {
+  const {source,match:m}=pouHeaderParts(declaration);
   if(!m)return;
   const pouType=m[1].toLowerCase();
   if(pouType!=='function')return {pouType,name:m[2]};

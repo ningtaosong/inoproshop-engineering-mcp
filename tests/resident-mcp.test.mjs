@@ -36,7 +36,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
     await put('before.json',{state:before,diskHash:req.diskHash});
     const data={applications:[{applicationId:APP,path:['Application']}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
-    if(['change','add_struct_field','set_initializer'].includes(req.command)){
+    if(['change','add_struct_field','set_initializer','create_pou'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
@@ -45,8 +45,15 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(patch){
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:req.command==='create_pou'?'create-pou':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(req.command==='create_pou'){
+        const a=req.args,id=randomUUID(),header=a.pouType.toUpperCase()+' '+a.name+(a.returnType?' : '+a.returnType:'');
+        n.state.nodes[id]={...before.nodes[OBJ],objectId:id,path:['Application',a.name],declaration:header,implementation:''};
+        await put('factory.json',{objectId:id,state:structuredClone(n.state)});
+        n.state.nodes[id].declaration=a.declaration;n.state.nodes[id].implementation=a.implementation;
+        if(n.fault==='create-extra')n.state.nodes[OBJ].implementation+='extra';
+        Object.assign(data,residentObject(n.state,id,APP),{created:true,parentId:APP,name:a.name,beforeSnapshot:a.expectedSnapshot,pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header',...(a.returnType?{returnType:a.returnType}:{})});
+       }else if(patch){
         const raw=before.nodes[OBJ].declaration,{expectedOldType,type}=req.args;
         let prefix=raw.slice(0,patch.start);
         if(req.args.action==='set-type'&&type!==expectedOldType)
@@ -111,7 +118,15 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
      if(n.fault==='extra-build')data.compileCalls=2;
     }
     if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,req.args.objectId,APP));
-    if(req.command==='list'){const {declaration,implementation,...o}=residentObject(n.state,OBJ,APP);Object.assign(data,{objects:[o],total:1,complete:true,nextOffset:null,excluded:[{objectId:APP,path:['Application'],reason:'not a root POU'}]});}
+    if(req.command==='list'){
+     const objects=[],excluded=[];
+     for(const [id,row] of Object.entries(n.state.nodes).sort(([a],[b])=>a.localeCompare(b))){
+      if(row.applicationId!==APP)continue;
+      try{const {declaration,implementation,...obj}=residentObject(n.state,id,APP);objects.push(obj);}
+      catch(e){excluded.push({objectId:id,path:row.path,reason:e.message});}
+     }
+     Object.assign(data,{objects,total:objects.length,complete:true,nextOffset:null,excluded});
+    }
     if(n.fault==='wrong-path')data.path=['wrong'];if(n.fault==='saved')data.saved=true;if(n.fault==='list-row')data.objects=[];if(n.fault==='embedded-mismatch')data.embeddedObjectTypes=[ST];
     data.residentEvidence={launchId:intent.launchId,sequence:req.sequence,processIdentity:{pid:identity.pid,startId:identity.startId},requestHash:hash(req),requestCompleted:true,ideExitRequested:false};
     if(readReceipts){
@@ -1332,4 +1347,47 @@ test('resident member edit preserves unknown if the DUT changes after the setter
  const res=await f.edit(r,d,id,'Count','7','8');assert.equal(res.status,'unknown');
  assert.equal((await f.edit(r,d,id,'Count','7','8')).operationId,res.operationId);
  assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
+});
+
+test('resident POU creation saves each root kind and binds the native GUID on readback',async t=>{
+ const f=await fixture(t);
+ for(const [pouType,keyword,returnType] of [['program','PROGRAM'],['function_block','FUNCTION_BLOCK'],['function','FUNCTION','TIME']]){
+  const name='New_'+pouType,r=await f.call('object_list',f.target);
+  const args={...f.target,parentId:APP,requestId:'create-'+pouType,expectedSnapshot:r.data.snapshot,name,pouType,...(returnType?{returnType}:{}),
+   declaration:'(* 中文 😀 *)\r\n'+keyword+' '+name+(returnType?' : '+returnType:'')+'\r\nVAR\r\nEND_VAR',implementation:'// 实现 😀'};
+  const made=await f.call('pou_create',args);
+  assert.equal(made.status,'succeeded',JSON.stringify(made));assert.equal(made.data.saved,true);assert.equal(made.data.saveCalls,1);assert.equal(made.data.created,true);
+  assert.equal(made.data.parentId,APP);assert.equal(made.data.name,name);assert.equal(made.data.pouType,pouType);assert.equal(made.data.returnType,returnType);
+  assert.equal((await f.call('pou_create',args)).operationId,made.operationId);
+  const read=await f.call('object_read',{...f.target,objectId:made.data.objectId});
+  assert.equal(read.data.declaration,args.declaration);assert.equal(read.data.implementation,args.implementation);assert.equal(read.data.residentVersion,made.data.residentVersion);
+  const list=await f.call('object_list',f.target);assert.ok(list.data.objects.some(o=>o.objectId===made.data.objectId));
+ }
+ assert.equal(f.n.saves,3);assert.equal(f.n.builds,0);assert.equal(f.n.launches,1);
+});
+
+test('resident POU creation refuses stale versions and invalid declarations before IPC',async t=>{
+ const f=await fixture(t),r=await f.read();
+ const a={...f.target,parentId:APP,name:'One',pouType:'function',returnType:'TIME',declaration:'FUNCTION One : TIME',implementation:'',expectedSnapshot:r.data.snapshot};
+ const count=f.n.requests.length;
+ for(const [i,over] of [{expectedSnapshot:'f'.repeat(64)},{parentId:OBJ},{returnType:'DINT'}].entries()){
+  const bad=await f.call('pou_create',{...a,...over,requestId:'bad-create-'+i});
+  assert.ok(['failed','conflict'].includes(bad.status),JSON.stringify(bad));
+ }
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+test('resident POU creation refuses save authorization when an original node changes',async t=>{
+ const f=await fixture(t),r=await f.read();f.n.fault='create-extra';
+ const args={...f.target,requestId:'bad-factory',parentId:APP,expectedSnapshot:r.data.snapshot,name:'One',pouType:'program',declaration:'PROGRAM One',implementation:''};
+ const bad=await f.call('pou_create',args);
+ assert.equal(bad.status,'unknown',JSON.stringify(bad));assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
+ assert.equal((await f.call('pou_create',args)).operationId,bad.operationId);
+ assert.equal(f.n.requests.filter(x=>x.command==='create_pou').length,1);
+});
+
+test('resident POU creation keeps a missing save receipt unknown without a second factory or save',async t=>{
+ const f=await fixture(t),r=await f.read();f.n.fault='save-receipt-missing';
+ const a={...f.target,requestId:'missing-receipt',parentId:APP,expectedSnapshot:r.data.snapshot,name:'One',pouType:'program',declaration:'PROGRAM One',implementation:''};
+ assert.equal((await f.call('pou_create',a)).status,'unknown');
+ assert.equal((await f.call('pou_create',a)).status,'unknown');assert.equal(f.n.saves,1);assert.equal(f.n.writes,1);
 });
