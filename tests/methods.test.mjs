@@ -10,6 +10,7 @@ import {codeHash} from '../dist/storage.js';
 import {schemas,methodHeader,methodDeclarationMatches} from '../dist/contracts.js';
 import {comparisonItems} from '../dist/comparison.js';
 import {parseDeclaration} from '../dist/variables.js';
+import {beforeEmbeddedObjectTypes} from './contract-projection.mjs';
 import {withoutMethodExtension} from './contract-compatibility.mjs';
 import {outputSchemas} from '../dist/contracts.js';
 import {canonical,digest} from '../dist/storage.js';
@@ -31,7 +32,7 @@ test('Method schema/header: explicit PUBLIC, void/DINT; no rename or extra decla
 });
 test('All 23 old tool contracts remain exact after removing only documented additive Method fields',async()=>{
  const old=JSON.parse(await readFile('tests/fixtures/method-legacy-contracts.json','utf8'));assert.equal(Object.keys(schemas).length,38);
- for(const row of old.tools){assert.equal(digest(canonical(withoutMethodExtension(z.toJSONSchema(schemas[row.name],{io:'input'})))),row.inputHash,row.name+' input');assert.equal(digest(canonical(withoutMethodExtension(z.toJSONSchema(outputSchemas[row.name])))),row.outputHash,row.name+' output');}
+ for(const row of old.tools){assert.equal(digest(canonical(withoutMethodExtension(z.toJSONSchema(schemas[row.name],{io:'input'})))),row.inputHash,row.name+' input');assert.equal(digest(canonical(withoutMethodExtension(beforeEmbeddedObjectTypes(row.name,z.toJSONSchema(outputSchemas[row.name]))))),row.outputHash,row.name+' output');}
 });
 test('Native-method lifecycle substitute: two return kinds, independent parents, same-parent conflict and original-request dedup',async t=>{
  const x=await env();t.after(()=>x.service.store.release());const a=request(x,x.opened.data),r=await x.done('method_create',a);assert.equal(r.status,'succeeded',JSON.stringify(r));assert.equal(r.data.parentId,fb);assert.equal(r.data.factoryEvidence.arguments[1],'DINT');assert.equal(r.data.reopened,true);

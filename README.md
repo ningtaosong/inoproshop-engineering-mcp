@@ -4,7 +4,9 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.52.0 候选版，共 38 项工具。在常驻工程的 Application 根下，`declaration_create` 可创建全局变量表、普通结构体、普通枚举和一维定长 DINT 数组；`pou_create` 可创建 ST 程序、功能块和函数。每次创建自动保存到原路径，工程保持打开。[声明创建范围及验收](docs/resident-declaration-create-0520.md) · [ST POU 创建](docs/resident-pou-create-0510.md)
+main 当前为 0.53.0 候选版，共 38 项工具。常驻工程可在 Application 根的普通 ST 功能块下创建和修改直接 PUBLIC 方法，返回类型限 void 或 DINT。修改经读回后自动保存，工程保持打开。[方法范围与验收](docs/resident-method-0530.md)
+
+在常驻工程的 Application 根下，`declaration_create` 可创建全局变量表、普通结构体、普通枚举和一维定长 DINT 数组；`pou_create` 可创建 ST 程序、功能块和函数。每次创建自动保存到原路径，工程保持打开。[声明创建范围及验收](docs/resident-declaration-create-0520.md) · [ST POU 创建](docs/resident-pou-create-0510.md)
 
 常驻工程可新增带初值的普通变量，也可修改或补写变量初值。在根 GVL 的非空具名结构体初值中，可替换已赋值的直接成员，也可给缺少显式值的已有字段补值，例如给 `ConfigCount.Count` 补上 `17`。下方安装步骤对应已发布的 v0.43.5。[成员替换范围](docs/resident-set-member-initializer-0490.md) · [成员补写与验收边界](docs/resident-add-member-initializer-0500.md)
 

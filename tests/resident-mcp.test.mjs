@@ -2,7 +2,7 @@ import {planStructField,applyStructInsertion,STRUCT_NATIVE} from '../dist/struct
 import {readFileSync as readPackageBytes} from 'node:fs';
 const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json',import.meta.url),'utf8')).version;
 import {test} from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';import {promises as fs} from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID} from 'node:crypto';
-import {ResidentChannel,residentDependencies as deps,residentHash as hash,residentObject,verifyResidentResult} from '../dist/resident.js';
+import {ResidentChannel,residentDependencies as deps,residentHash as hash,residentObject,residentMethod,verifyResidentResult} from '../dist/resident.js';
 import {SAVE_POLICY,saveReady} from '../dist/resident-save.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
@@ -36,16 +36,16 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
     await put('before.json',{state:before,diskHash:req.diskHash});
     const data={applications:[{applicationId:APP,path:['Application']}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
-    if(['change','add_struct_field','set_initializer','create_pou','create_declaration'].includes(req.command)){
+    if(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
       const patch=req.args.literalPatch;
-      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
+      if(req.command==='change'&&req.args.implementation===before.nodes[req.args.objectId].implementation&&req.args.declaration===before.nodes[req.args.objectId].declaration||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
        if(req.command==='create_pou'){
         const a=req.args,id=randomUUID(),header=a.pouType.toUpperCase()+' '+a.name+(a.returnType?' : '+a.returnType:'');
         n.state.nodes[id]={...before.nodes[OBJ],objectId:id,path:['Application',a.name],declaration:header,implementation:''};
@@ -53,6 +53,22 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
         n.state.nodes[id].declaration=a.declaration;n.state.nodes[id].implementation=a.implementation;
         if(n.fault==='create-extra')n.state.nodes[OBJ].implementation+='extra';
         Object.assign(data,residentObject(n.state,id,APP),{created:true,parentId:APP,name:a.name,beforeSnapshot:a.expectedSnapshot,pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header',...(a.returnType?{returnType:a.returnType}:{})});
+       }else if(req.command==='create_method'){
+        const a=req.args,id=randomUUID(),parent=before.nodes[a.parentId];
+        n.state.nodes[id]={...parent,objectId:id,parentId:a.parentId,path:[...parent.path,a.name],nativeTypeId:'f8a58466-d7f6-439f-bbb8-d4600e41d099',
+         declaration:'METHOD '+a.name+(a.returnType==='void'?'':' : DINT'),implementation:''};
+        if(n.fault==='factory-language')n.state.nodes[id].embeddedObjectTypes=[];
+        if(n.fault==='factory-return-type')n.state.nodes[id].declaration='METHOD '+a.name;
+        if(n.fault==='factory-parent')n.state.nodes[id].parentId=APP;
+        await put('factory.json',{objectId:id,state:structuredClone(n.state)});
+        n.state.nodes[id].declaration=a.declaration;n.state.nodes[id].implementation=a.implementation;
+        if(n.fault==='factory-language')n.state.nodes[id].embeddedObjectTypes=[ST];
+        if(n.fault==='factory-parent')n.state.nodes[id].parentId=a.parentId;
+        if(n.fault==='create-extra')n.state.nodes[a.parentId].implementation+='extra';
+        Object.assign(data,residentMethod(n.state,id,APP),{created:true,name:a.name,beforeSnapshot:a.expectedSnapshot,beforeParentHash:a.expectedParentHash});
+       }else if(req.command==='change'&&req.args.objectType==='method'){
+        Object.assign(n.state.nodes[req.args.objectId],{implementation:req.args.implementation,declaration:req.args.declaration});
+        if(n.fault==='method-parent-changed')n.state.nodes[req.args.parentId].implementation+='extra';
        }else if(req.command==='create_declaration'){
         const a=req.args,id=randomUUID(),factory={gvl:'VAR_GLOBAL\nEND_VAR',structure:'TYPE '+a.name+' : STRUCT\nEND_STRUCT END_TYPE',
          enum:"{attribute 'strict'} TYPE "+a.name+' : (enum_member := 0); END_TYPE',array:'TYPE '+a.name+' : ARRAY [2..5] OF DINT; END_TYPE'};
@@ -127,12 +143,12 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
      if(n.fault==='false-pass')data.buildPassed=false;
      if(n.fault==='extra-build')data.compileCalls=2;
     }
-    if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,residentObject(n.state,req.args.objectId,APP));
+    if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,n.state.nodes[req.args.objectId].nativeTypeId==='f8a58466-d7f6-439f-bbb8-d4600e41d099'?residentMethod(n.state,req.args.objectId,APP):residentObject(n.state,req.args.objectId,APP,true));
     if(req.command==='list'){
      const objects=[],excluded=[];
      for(const [id,row] of Object.entries(n.state.nodes).sort(([a],[b])=>a.localeCompare(b))){
       if(row.applicationId!==APP)continue;
-      try{const {declaration,implementation,...obj}=residentObject(n.state,id,APP);objects.push(obj);}
+      try{const {declaration,implementation,...obj}=row.nativeTypeId==='f8a58466-d7f6-439f-bbb8-d4600e41d099'?residentMethod(n.state,id,APP):residentObject(n.state,id,APP,true);objects.push(obj);}
       catch(e){excluded.push({objectId:id,path:row.path,reason:e.message});}
      }
      Object.assign(data,{objects,total:objects.length,complete:true,nextOffset:null,excluded});
@@ -1445,4 +1461,53 @@ test('resident declaration read of REAL structure leaves field and aggregate wri
  const count=f.n.requests.length;
  assert.equal((await f.edit(r,d,randomUUID(),'Count','7','8')).status,'conflict');
  assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+
+async function methodFixture(t,returnType='DINT'){
+ const f=await fixture(t);
+ f.n.state.nodes[OBJ].declaration='FUNCTION_BLOCK Logic\r\nVAR\r\nEND_VAR';
+ const r=await f.read();
+ const args={...f.target,requestId:'new-method',name:'Run',returnType,access:'PUBLIC',parentId:OBJ,
+  expectedParentHash:r.data.contentHash,expectedSnapshot:r.data.snapshot,expectedDiskHash:r.data.diskHash,
+  declaration:'(* 中文 😀 *)\r\nMETHOD PUBLIC Run'+(returnType==='void'?'':' : DINT'),implementation:returnType==='void'?'// Ready':'Run := 1;'};
+ return {f,args};
+}
+for(const ret of ['void','DINT'])test('resident Method create and edit on one saved parent '+ret,async t=>{
+ const {f,args}=await methodFixture(t,ret),made=await f.call('method_create',args);
+ assert.equal(made.status,'succeeded',JSON.stringify(made));assert.equal(made.data.saveCalls,1);
+ assert.equal((await f.call('method_create',args)).operationId,made.operationId);
+ const id=made.data.objectId,r=await f.call('object_read',{...f.target,objectId:id});
+ assert.equal(r.data.parentId,OBJ);assert.equal(r.data.methodReturnType,ret);
+ const input={...f.target,requestId:'edit-method',objectId:id,objectType:'method',parentId:OBJ,expectedHash:r.data.contentHash,
+  expectedResidentVersion:r.data.residentVersion,declaration:r.data.declaration+'\r\nVAR\r\n    Temp : BOOL;\r\nEND_VAR',implementation:r.data.implementation};
+ const edited=await f.call('code_apply_change',input);
+ assert.equal(edited.status,'succeeded',JSON.stringify(edited));assert.equal(edited.data.declaration,input.declaration);
+ assert.equal((await f.call('code_apply_change',input)).operationId,edited.operationId);
+ const noop=await f.call('code_apply_change',{...input,requestId:'noop-method',expectedHash:edited.data.contentHash,expectedResidentVersion:edited.data.residentVersion});
+ assert.equal(noop.data.noOp,true);assert.equal(noop.data.saveCalls,0);assert.equal(f.n.saves,2);
+ const list=await f.call('object_list',f.target);
+ assert.deepEqual(list.data.objects.find(o=>o.objectId===id).parentPath,['Application','Logic']);
+ assert.equal((await f.read()).data.contentHash,args.expectedParentHash);
+});
+for(const fault of ['factory-language','factory-return-type','factory-parent','create-extra','save-receipt-missing','method-parent-changed'])test('resident Method save evidence rejects '+fault,async t=>{
+ const {f,args}=await methodFixture(t);
+ let name='method_create',input=args;
+ if(fault==='method-parent-changed'){
+  const r=await f.call(name,input);
+  assert.equal(r.status,'succeeded',JSON.stringify(r));name='code_apply_change';
+  input={...f.target,requestId:'bad-parent',objectType:'method',objectId:r.data.objectId,parentId:OBJ,
+   expectedHash:r.data.contentHash,expectedResidentVersion:r.data.residentVersion,declaration:args.declaration,implementation:'Run := 9;'};
+ }
+ f.n.fault=fault;const r=await f.call(name,input);
+ assert.equal(r.status,'unknown',JSON.stringify(r));assert.equal((await f.call(name,input)).operationId,r.operationId);
+ assert.equal(f.n.saves,['method-parent-changed','save-receipt-missing'].includes(fault)?1:0);
+});
+
+test('resident Method create rejects stale registration and invalid PUBLIC header before native request',async t=>{
+ const {f,args}=await methodFixture(t),count=f.n.requests.length;
+ for(const [i,patch] of [{expectedSnapshot:'a'.repeat(64)},{expectedDiskHash:'b'.repeat(64)},{declaration:'METHOD Run : DINT'}].entries()){
+  const r=await f.call('method_create',{...args,...patch,requestId:'invalid-method-'+i});
+  assert.ok(['conflict','failed'].includes(r.status),JSON.stringify(r));
+ }
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.saves,0);
 });

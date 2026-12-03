@@ -14,6 +14,7 @@ test('autosave withdraws unshipped tool and retains 38 validation contracts',asy
  for(const r of prior.tools){
   const raw=z.toJSONSchema(schemas[r.name],{io:'input'}),schema=['variable_edit','task_call_replace'].includes(r.name)?beforeStructFieldInput(r.name,raw):raw;
   if(r.name==='project_open')schema.properties.sessionMode.description='新推荐流程显式resident：同服务同IDE、默认不保存不关闭；省略或batch保留旧批处理语义。';
+  if(r.name==='code_apply_change')schema.properties.expectedResidentVersion.description='resident模式从当前object_read取值；绑定内存依赖与磁盘版本。仅支持普通根ST POU实现区；声明须逐字保持。';
   if(r.name==='object_list')delete schema.properties.expectedResidentVersion.description;
   assert.equal(residentHash(schema),r.inputHash,r.name+' input');assert.equal(residentHash(beforeEmbeddedObjectTypes(r.name,z.toJSONSchema(outputSchemas[r.name]))),r.outputHash,r.name+' output');
  }
