@@ -7,7 +7,7 @@ import {SAVE_POLICY,saveReady} from '../dist/resident-save.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
 import {verifyClosedResident,verifyHistoricalClosedResident,sameClosedResidentProof,closedApplicationBinding} from '../dist/resident-reopen.js';
-import {EngineeringService} from '../dist/service.js';import {digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {schemas,outputSchemas,VERSION} from '../dist/contracts.js';
+import {EngineeringService} from '../dist/service.js';import {canonical,digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {DomainError,schemas,outputSchemas,VERSION} from '../dist/contracts.js';
 import {waitForOperation} from './operation-wait.mjs';
 import {statusWire} from './status-wire-helper.mjs';
 const APP='10000000-0000-4000-8000-000000000001',OBJ='20000000-0000-4000-8000-000000000001',ST='3b83b776-fb25-43b8-99f2-3c507c9143fc',POU='6f9dac99-8de1-4efc-8465-68ac443b7d08';
@@ -580,6 +580,102 @@ test('retained shutdown: production current operations and normal exit avoid his
  assert.deepEqual(x.events.map(e=>e.event),['shutdown-requested','observations-settled','lease-retained','shutdown-completed']);
  assert.equal(x.events[2].data.operations.length,2);assert.equal(x.events[2].data.historicalStatusRead,false);
  for(let i=0;i<locks.length;i++)assert.deepEqual(await fs.readFile(locks[i].file),images[i]);
+});
+test('retained shutdown: unsupported resident search before dispatch permits EOF after normal IDE exit',async t=>{
+ const f=await fixture(t),read=await f.read();
+ assert.equal(read.status,'succeeded');
+ const nativeCount=f.n.requests.length;
+ const rejected=await f.call('project_search',{...f.target,query:'Logic'});
+ assert.equal(rejected.status,'unsupported');
+ assert.equal(rejected.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+ const op=await f.service.store.operation(rejected.operationId);
+ assert.deepEqual(op.response,rejected);
+ assert.equal(op.resident,undefined);
+ assert.equal(op.bridge,undefined);
+ assert.equal(f.n.requests.length,nativeCount);
+ await assert.rejects(fs.lstat(f.service.store.file('ipc/'+op.operationId)),{code:'ENOENT'});
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.deepEqual(x.errors,[]);
+ assert.deepEqual(x.counts,{status:0,release:0,close:1});
+ const rows=x.events.find(e=>e.event==='lease-retained').data.operations;
+ assert.deepEqual(rows.map(row=>row.operationId),[f.opened.operationId,read.operationId,op.operationId]);
+ assert(rows.slice(0,2).every(row=>/^[0-9a-f]{64}$/.test(row.evidenceHash)));
+ assert.deepEqual(rows[2],{operationId:op.operationId,operationHash:digest(canonical(op)),rejectedBeforeDispatch:true});
+});
+for(const fault of ['terminal row changed','bridge','resident','running','unknown','late IPC','missing native receipt'])
+ test('retained shutdown refuses unsupported search with '+fault,async t=>{
+  const f=await fixture(t),read=await f.read();
+  const rejected=await f.call('project_search',{...f.target,query:'Logic'});
+  assert.equal(rejected.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+  const store=f.service.store,op=await store.operation(rejected.operationId);
+  const directory=store.file('ipc/'+op.operationId);
+  if(fault==='late IPC')await fs.mkdir(directory);
+  else if(fault==='missing native receipt'){
+   const native=await store.operation(read.operationId);
+   await fs.rename(path.join(native.bridge.directory,'completed.json'),path.join(f.root,'removed-completion.json'));
+  }else{
+   if(fault==='terminal row changed')op.response.summary+=' altered';
+   if(fault==='bridge')op.bridge={directory};
+   if(fault==='resident')op.resident=true;
+   if(fault==='running'||fault==='unknown')op.status=fault;
+   await store.saveOp(op);
+  }
+  await closedFixture(f);
+  const x=retainedLifecycle(f);await x.life.request('stdin-end');
+  assert.equal(x.errors[0]?.code,fault==='missing native receipt'?'SHUTDOWN_EVIDENCE_UNCONFIRMED':'SHUTDOWN_OPERATION_UNCONFIRMED');
+  assert.equal(x.counts.release,0);
+ });
+test('retained shutdown refuses the same unsupported code after native dispatch',async t=>{
+ const f=await fixture(t),execute=f.service.adapter.executeResident;
+ f.service.adapter.executeResident=async(...args)=>{
+  await execute(...args);
+  throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','test error after dispatch');
+ };
+ const result=await f.read(),op=await f.service.store.operation(result.operationId);
+ assert.equal(result.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+ assert.equal(op.status,'unsupported');
+ assert.equal(op.resident,true);
+ assert(f.n.requests.some(req=>req.operationId===op.operationId));
+ await fs.access(path.join(op.bridge.directory,'completed.json'));
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0]?.code,'SHUTDOWN_OPERATION_UNCONFIRMED');
+ assert.equal(x.counts.release,0);
+});
+test('retained shutdown does not infer pre-dispatch proof from an error code and absent IPC',async t=>{
+ const f=await fixture(t),guard=f.service.guardPending.bind(f.service);
+ f.service.guardPending=async(tool,args,exclude,...rest)=>{
+  if(tool==='project_search'&&exclude)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','test error outside the resident tool guard');
+  return guard(tool,args,exclude,...rest);
+ };
+ const result=await f.call('project_search',{...f.target,query:'Logic'});
+ const op=await f.service.store.operation(result.operationId);
+ assert.equal(op.response.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+ assert.equal(op.status,'unsupported');
+ assert.equal(op.bridge,undefined);
+ assert.equal(op.resident,undefined);
+ await assert.rejects(fs.lstat(f.service.store.file('ipc/'+op.operationId)),{code:'ENOENT'});
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0]?.code,'SHUTDOWN_OPERATION_UNCONFIRMED');
+ assert.equal(x.counts.release,0);
+});
+test('retained shutdown refuses unpublished unsupported search',async t=>{
+ const f=await fixture(t),store=f.service.store,save=store.saveOp.bind(store);
+ store.saveOp=async op=>{
+  if(op.tool==='project_search'&&op.status==='unsupported')throw Error('test terminal publication failure');
+  await save(op);
+ };
+ const result=await f.call('project_search',{...f.target,query:'Logic'});
+ assert.equal(result.status,'unknown');
+ assert.equal(result.error.code,'PERSISTENCE_ERROR');
+ assert.equal((await store.operation(result.operationId)).status,'running');
+ assert.equal(f.service.shutdownCompleted.has(result.operationId),false);
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0]?.code,'SHUTDOWN_OPERATION_UNCONFIRMED');
+ assert.equal(x.counts.release,0);
 });
 test('retained shutdown: autosaved file and published save-chain remain unchanged',async t=>{
  const f=await fixture(t),changed=await f.change(await f.read(),'shutdown-save');assert.equal(changed.status,'succeeded');
