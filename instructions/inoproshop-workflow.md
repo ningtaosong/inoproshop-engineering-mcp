@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.50.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.51.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
@@ -251,13 +251,13 @@ variable_inspect对精确Application的现有支持源码做声明解析，不�
    调用 object_read 读取真实声明、实现和 contentHash，保留未涉及的代码、注释和调用。
    仅用户要求本轮前后比较时，先按“离线工程差异对比”节建立可信基线；普通修改直接进入第3步。
 3. 根据需求生成完整声明与实现，调用 code_apply_change，并携带读取到的 expectedHash。
-   新建 ST POU 先核对完整命名范围无同名对象；仅在用户要求比较时首写前采基线，再携带当前文本 snapshot 调用
+   新建 ST POU 先核对命名冲突，仅按要求先采比较基线。resident 用 object_list 的 snapshot。
    pou_create：仅精确 Application 根，parentId=applicationId；pouType=function_block、program 或 function。
    expectedSnapshot 用最近工程操作返回的文本 snapshot（打开、创建、修改或编译），不是 project_compare 的 snapshot.version；创建后下次使用新返回值。
    name 为合法标识符，完整 declaration 首部必须分别为同名 FUNCTION_BLOCK、PROGRAM、FUNCTION。
    FUNCTION 创建必须显式 returnType=DINT/BOOL/INT/REAL/TIME 之一，首部须同名 FUNCTION name : 对应类型（类型后换行）；参数仍用大写枚举，声明名称/类型沿用不区分大小写核对。不传、未列类型或首部不符时停止，不替换或退化为DINT。此白名单只限创建，读取/检索/比较既有其他返回类型保留原文。其他两类不得传 returnType；三类均提供完整声明与实现。
    创建后按新 GUID、原生 POU 身份、类型首部、函数返回声明及全文核对；本次未取得可用的独立类型/返回值 getter，pouTypeSource 明示此依据，不假称独立属性读回。PROGRAM/FUNCTION 保留 objectType=st_pou，pouType 细分；FB 仍为 function_block。
-   PROGRAM 不自动加入任务。要求接入时，在授权已有程序中使用可编译的程序调用，再由程序调用函数，不能把闲置对象或未编译当成接入通过，不修改任务配置。创建返回检查点、内容及保存重开证据；仍须最终编译/保存重开/必要复编和创建/修改对象全文读回，前后比较按需，不代替运行验证。
+   PROGRAM 不自动加入任务。要求接入时，在授权已有程序中使用可编译的程序调用，再由程序调用函数，不能把闲置对象或未编译当成接入通过，不修改任务配置。resident 核对新对象后自动保存并保持打开，按要求编译。batch 保存重开、必要复编。均按新 GUID 全文读回，比较按需，未验运行。
    GVL/结构体/普通枚举/一维定长数组按上面的声明类流程使用 declaration_create；读取无实现标记后只提交声明，不能虚构实现区。声明类创建与接入同样完成编译/保存重开/必要复编及目标全文读回；基线及前后比较仅在用户要求时执行，不改变历史快照按Application相对路径+类型匹配规则。
    OBJECT_EXISTS 不允许覆盖、改名已有对象或偷偷换名绕过用户意图；SNAPSHOT_CONFLICT 先重新核对工程。
    每个业务动作使用全新的 requestId。相同动作丢失响应时查询或复用原 requestId，不分配新编号重试。

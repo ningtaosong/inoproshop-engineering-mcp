@@ -185,7 +185,7 @@ export class EngineeringService {
   private async publishProgress(op:Operation) {
     await this.store.saveOp(op);
     const tracked=op.tool==='project_open'?op.args.sessionMode==='resident':op.project?.sessionMode==='resident'&&
-      (op.tool==='object_list'||op.tool==='object_read'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+      (op.tool==='object_list'||op.tool==='object_read'||op.tool==='pou_create'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
     if(!tracked)return;
     if(this.statusProgress?.id!==op.operationId)this.statusProgress={id:op.operationId,rows:[]};
     const hash=digest(canonical(op));
@@ -521,7 +521,7 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        if(op.resident&&(op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))){
+        if(op.resident&&(op.tool==='pou_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
           await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -538,7 +538,7 @@ export class EngineeringService {
         s.lastStateOperationId=op.operationId;await this.store.saveSession(s);
         // saveSession writes this session and increments the registry revision.
         if(track)statusAfter={...r,revision:r.revision+1};
-        if(op.resident&&(op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
+        if(op.resident&&(op.tool==='pou_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
       }
     }
     op.status=result.status; op.finishedAt=new Date().toISOString();
@@ -605,7 +605,7 @@ export class EngineeringService {
     await this.guardPending(op.tool,op.args,op.operationId,s);
     op.resident=true;op.bridge={directory:this.store.file('ipc/'+op.operationId)};
     op.dispatchFiles=await targetFiles([s.workingPath]);await this.publishProgress(op);
-    const binding=['change','add_struct_field','set_initializer'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
+    const binding=['change','add_struct_field','set_initializer','create_pou'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
     const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
@@ -1036,7 +1036,7 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
+    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','pou_create','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);
@@ -1121,10 +1121,23 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
+    if(op.tool==='pou_create'&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+      throw new DomainError('conflict','POU_CREATE_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
+    if(op.tool==='pou_create') {
+      if(s.targetKind==='pool' || a.parentId!==s.applicationId)
+        throw new DomainError('conflict','PARENT_MISMATCH','仅允许在选定 Application GUID 根节点创建 ST POU');
+      if(!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(a.name) || !pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))
+        throw new DomainError('failed','INVALID_POU_DECLARATION','ST POU 声明类型/名称必须匹配；FUNCTION 必须显式声明与参数一致的 DINT/BOOL/INT/REAL/TIME 返回类型');
+    }
     if(s.sessionMode==='resident'){
-      const command=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
+      const command=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({object_list:'list',object_read:'read',pou_create:'create_pou',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
+      if(command==='create_pou'){
+        if(a.expectedSnapshot!==s.snapshot||!s.residentVersion||(await residentDisk(s.workingPath)).diskHash!==s.diskHash)
+          throw new DomainError('conflict','POU_CREATE_VERSION_CHANGED','请重新列出当前工程对象后决定是否创建');
+        return this.bridge(op,command,s,{...a,expectedResidentVersion:s.residentVersion});
+      }
       if(command==='add_struct_field'&&(a.expectedResidentVersion!==s.residentVersion||a.expectedSnapshot!==s.snapshot||a.expectedDiskHash!==s.diskHash))throw new DomainError('conflict','STRUCT_VERSION_CHANGED','结构体修改需当前读取的工程、磁盘和内存版本');
       if(command==='set_initializer'){
         if(!a.expectedResidentVersion||a.expectedResidentVersion!==s.residentVersion||a.expectedSnapshot!==s.snapshot||a.expectedDiskHash!==s.diskHash||(await residentDisk(s.workingPath)).diskHash!==a.expectedDiskHash)
@@ -1234,12 +1247,6 @@ export class EngineeringService {
       if(s.targetKind==='pool' || a.parentId!==s.applicationId)throw new DomainError('conflict','PARENT_MISMATCH','仅允许选定 Application 根节点');
       if(!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(a.name) || !declarationMatches(a.objectType,a.name,a.declaration,true))
         throw new DomainError('failed','INVALID_DECLARATION','仅支持完整 GVL、同名 STRUCT 或普通枚举；枚举成员显式十进制整数-32768..32767、名称和值不重复，无属性/显式基类型/表达式；数组仅同名一维ARRAY[十进制下界..上界] OF DINT，0<=下界<=上界<=255，无初始化或其他别名');
-    }
-    if(op.tool==='pou_create') {
-      if(s.targetKind==='pool' || a.parentId!==s.applicationId)
-        throw new DomainError('conflict','PARENT_MISMATCH','仅允许在选定 Application GUID 根节点创建 ST POU');
-      if(!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(a.name) || !pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))
-        throw new DomainError('failed','INVALID_POU_DECLARATION','ST POU 声明类型/名称必须匹配；FUNCTION 必须显式声明与参数一致的 DINT/BOOL/INT/REAL/TIME 返回类型');
     }
     if(op.tool==='method_create'){
       if(!methodDeclarationMatches(a.name,a.declaration,a.returnType,a.access))throw new DomainError('failed','INVALID_METHOD_DECLARATION','Method同名完整首部须匹配显式PUBLIC及void/DINT返回类型；未派发IDE');

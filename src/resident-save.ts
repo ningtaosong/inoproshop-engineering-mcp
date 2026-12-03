@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {pouDeclarationMatches} from './contracts.js';
 import {readJson,codeHash} from './storage.js';
 import {residentHash,residentDependencies,residentVersion,residentObject,residentInitializerPlan} from './resident.js';
 import {buildStateView} from './resident-build.js';
@@ -11,25 +12,41 @@ export const saveReady=(request:any,state:any)=>({scheme:SAVE_POLICY,requestHash
 export const saveAuthorization=(request:any,ready:any,image:any)=>({scheme:SAVE_POLICY,requestHash:residentHash(request),readyHash:residentHash(ready),beforeDisk:image});
 
 // Independent verification before authorizing public save. Only the specified
-// implementation or planned scalar field insertion may change. No tree exception.
+// source edit or one requested root POU addition may change the snapshot.
 export async function verifyWrittenState(request:any,directory:string) {
  const [before,checkpoint,pre,dispatch,after,check]=await Promise.all(['before','checkpoint','predispatch','dispatch','after','verification'].map(n=>readJson(path.join(directory,n+'.json'))));
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
- const object=residentObject(before.state,a.objectId,a.applicationId);
- if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version||a.expectedHash!==object.contentHash)throw Error('Save write request/baseline differs');
+ if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  const expected=structuredClone(deps);let action:string,insertion:any;
- if(request.command==='add_struct_field'){
-  if(object.objectType!=='structure'||a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash)throw Error('Struct target/version differs');
-  const plan=planStructField(object.declaration,object.path.at(-1),a);
-  insertion={...plan.range,text:plan.after};action='add-struct-field';
-  expected.nodes[a.objectId].declaration=applyStructInsertion(object.declaration,plan.declaration,insertion);
- }else if(request.command==='set_initializer'){
-  const plan=residentInitializerPlan(before.state,object,a);
-  if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
-  action=a.action;expected.nodes[a.objectId].declaration=plan.declaration;
- }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
-  action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
- }else throw Error('Unsupported resident write');
+ if(request.command==='create_pou'){
+  const {state,objectId}=await readJson(path.join(directory,'factory.json'));
+  const obj=residentObject(state,objectId,a.applicationId);
+  const parent=before.state.nodes[a.applicationId];
+  const collision=Object.values<any>(before.state.nodes).some(n=>n.nativeTypeId!=='f8a58466-d7f6-439f-bbb8-d4600e41d099'&&n.path.at(-1)?.toLowerCase()===a.name.toLowerCase()&&(n.applicationId===a.applicationId||n.applicationId===null&&n.declaration!==null));
+  if(!parent||a.parentId!==a.applicationId||a.expectedSnapshot!==residentHash(deps)||collision||before.state.nodes[objectId]||!equal(obj.path,[...parent.path,a.name])||
+    !obj.hasImplementation||!pouDeclarationMatches(a.pouType,a.name,obj.declaration,a.returnType)||!pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))throw Error('POU factory target or header differs');
+  const node=state.nodes[objectId];
+  if(!equal(Object.keys(node).sort(),['applicationId','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path']))throw Error('Unexpected POU node fields');
+  const factoryState={...before.state,nodes:{...before.state.nodes,[objectId]:node}};
+  const written={...node,declaration:a.declaration,implementation:a.implementation};
+  if(!equal(pre.state,before.state)||!equal(state,factoryState)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[objectId]:written}}))throw Error('POU creation changed other project state');
+  action='create-pou';expected.nodes[objectId]=written;
+ }else{
+  const object=residentObject(before.state,a.objectId,a.applicationId);
+  if(a.expectedHash!==object.contentHash)throw Error('Save target content differs');
+  if(request.command==='add_struct_field'){
+   if(object.objectType!=='structure'||a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash)throw Error('Struct target/version differs');
+   const plan=planStructField(object.declaration,object.path.at(-1),a);
+   insertion={...plan.range,text:plan.after};action='add-struct-field';
+   expected.nodes[a.objectId].declaration=applyStructInsertion(object.declaration,plan.declaration,insertion);
+  }else if(request.command==='set_initializer'){
+   const plan=residentInitializerPlan(before.state,object,a);
+   if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
+   action=a.action;expected.nodes[a.objectId].declaration=plan.declaration;
+  }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
+   action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
+  }else throw Error('Unsupported resident write');
+ }
  if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||pre.diskHash!==before.diskHash||!equal(dispatch,{operationId:request.operationId,requestId:request.requestId,action,...(insertion?{insertion}:{})}))throw Error('Save checkpoint/predispatch differs');
  const actual=residentDependencies(after?.state);
  if(after.diskHash!==before.diskHash||!equal(expected,actual)||!equal(check,{equal:true,expected,actual}))throw Error('Written state cannot authorize save');
