@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
 import {residentHash} from '../dist/resident.js';
 import {schemas,outputSchemas,VERSION} from '../dist/contracts.js';
-import {beforeStructFieldInput} from './contract-projection.mjs';
+import {beforeStructFieldInput,beforeEmbeddedObjectTypes} from './contract-projection.mjs';
 
 test('autosave withdraws unshipped tool and retains 38 validation contracts',async()=>{
  const prior=JSON.parse(await readFile('tests/fixtures/resident-pre-saved-0411-contracts.json','utf8'));
@@ -14,7 +14,8 @@ test('autosave withdraws unshipped tool and retains 38 validation contracts',asy
  for(const r of prior.tools){
   const raw=z.toJSONSchema(schemas[r.name],{io:'input'}),schema=['variable_edit','task_call_replace'].includes(r.name)?beforeStructFieldInput(r.name,raw):raw;
   if(r.name==='project_open')schema.properties.sessionMode.description='新推荐流程显式resident：同服务同IDE、默认不保存不关闭；省略或batch保留旧批处理语义。';
-  assert.equal(residentHash(schema),r.inputHash,r.name+' input');assert.equal(residentHash(z.toJSONSchema(outputSchemas[r.name])),r.outputHash,r.name+' output');
+  if(r.name==='object_list')delete schema.properties.expectedResidentVersion.description;
+  assert.equal(residentHash(schema),r.inputHash,r.name+' input');assert.equal(residentHash(beforeEmbeddedObjectTypes(r.name,z.toJSONSchema(outputSchemas[r.name]))),r.outputHash,r.name+' output');
  }
  assert.equal(VERSION,currentPackageVersion);assert.equal(Object.keys(schemas).length,38);assert.equal(Object.keys(outputSchemas).length,38);
  assert.equal(schemas.project_accept_saved_version,undefined);

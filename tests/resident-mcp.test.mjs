@@ -442,10 +442,11 @@ for(const event of ['spawn-error','immediate-exit','close-without-exit'])test('r
  await assert.rejects(channel.execute(req,path.join(root,'other'),async()=>{}));assert.equal(launches,1);
 });
 
-test('main 0.38 input projection excludes documented resident and STRUCT additions only; outputs unchanged',async()=>{
+test('main 0.38 input projection and pre-0.43.3 object output retain earlier contracts',async()=>{
+ const {beforeEmbeddedObjectTypes}=await import('./contract-projection.mjs');
  const {z}=await import('zod'),{withoutResidentExtension}=await import('./contract-compatibility.mjs');
  const base=JSON.parse(await fs.readFile('tests/fixtures/resident-main-0380-contracts.json','utf8'));
- for(const row of base.tools){assert.equal(hash(withoutResidentExtension(z.toJSONSchema(schemas[row.name],{io:'input'}))),row.input,row.name+' input');assert.equal(hash(z.toJSONSchema(outputSchemas[row.name])),row.output,row.name+' output');}
+ for(const row of base.tools){assert.equal(hash(withoutResidentExtension(z.toJSONSchema(schemas[row.name],{io:'input'}))),row.input,row.name+' input');assert.equal(hash(beforeEmbeddedObjectTypes(row.name,z.toJSONSchema(outputSchemas[row.name]))),row.output,row.name+' output');}
 });
 
 for(const mutate of [s=>s.openedProjects['0'].handle=2,s=>s.openedProjects['0'].primary='true',s=>s.thread=null,s=>s.nodes[OBJ].declaration=4,s=>s.applications.push(APP)])test('malformed ownership/source coverage never produces dependency version',()=>{const s=state('x');mutate(s);assert.throws(()=>deps(s));});
@@ -902,6 +903,54 @@ test('resident exit after completed response does not rewrite previous success',
 });
 
 const scalarCases=[['Active','BOOL','FALSE','TRUE'],['Count','DINT','7','-2147483648'],['Delay','TIME','T#3s','T#60000ms']];
+for(const gvl of [false,true])test('resident scalar add keeps original text and saves each new variable '+(gvl?'GVL':'POU'),async t=>{
+ const f=await initializerFixture(t,gvl);
+ let read=await f.read(),expected=read.data.declaration;
+ const impl=read.data.implementation;
+ for(const [base,type,,value] of scalarCases){
+  const name='Added'+base,id=randomUUID(),args={action:'add',type};
+  const result=await f.set(read,id,name,value,args);
+  assert.equal(result.status,'succeeded',JSON.stringify(result));
+  expected=expected.replace('END_VAR','  '+name+' : '+type+' := '+value+';\r\nEND_VAR');
+  assert.equal(result.data.declaration,expected);
+  assert.equal(result.data.saveCalls,1);assert.equal(result.data.closed,false);
+  assert.equal((await f.set(read,id,name,value,args)).operationId,result.operationId);
+  read=await f.read();assert.equal(read.data.declaration,expected);assert.equal(read.data.implementation,impl);
+  const count=f.n.requests.length;
+  assert.equal((await f.set(read,randomUUID(),name.toLowerCase(),value,args)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ assert.equal(f.n.builds,0);
+ const build=await f.call('project_build',{...f.target,requestId:'explicit-build',expectedResidentVersion:read.data.residentVersion});
+ assert.equal(build.data.buildPassed,true);assert.equal(build.data.saveCalls,0);
+ assert.equal(f.n.saves,3);assert.equal(f.n.writes,3);assert.equal(f.n.launches,1);
+});
+test('resident scalar add rejects ambiguous blocks, stale versions and illegal names before dispatch',async t=>{
+ const f=await initializerFixture(t),node=f.n.state.nodes[OBJ],original=node.declaration,extra={action:'add',type:'DINT'};
+ for(const [declaration,name,value] of [
+  [original+'\r\nVAR RETAIN\r\nEND_VAR','Fresh','3'],[original+'\r\nVAR\r\nEND_VAR','Fresh','3'],
+  [original.replace('VAR\r\n','VAR CONSTANT\r\n'),'Fresh','3'],[original.replace('END_VAR',''),'Fresh','3'],
+  [original,'IF','3'],[original,'Fresh','2147483648'],
+  ['FUNCTION Logic : DINT\nVAR\nEND_VAR','logic','3'],
+  ['PROGRAM Logic\nVAR_INPUT\nFresh:BOOL;\nEND_VAR\nVAR\nEND_VAR','fresh','3']
+ ]){
+  node.declaration=declaration;const r=await f.read(),count=f.n.requests.length;
+  assert.equal((await f.set(r,randomUUID(),name,value,extra)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ node.declaration=original;const r=await f.read(),count=f.n.requests.length;
+ for(const key of ['expectedResidentVersion','expectedHash','expectedSnapshot','expectedDiskHash'])
+  assert.equal((await f.set(r,randomUUID(),'Fresh','3',{...extra,[key]:'c'.repeat(64)})).status,'conflict');
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+for(const fault of ['struct-extra','save-read-mismatch','save-receipt-missing'])test('resident scalar add freezes unconfirmed '+fault,async t=>{
+ const f=await initializerFixture(t),r=await f.read(),id=randomUUID(),args={action:'add',type:'DINT'};
+ f.n.fault=fault;
+ const result=await f.set(r,id,'Fresh','7',args);assert.equal(result.status,'unknown',JSON.stringify(result));
+ assert.equal((await f.set(r,id,'Fresh','7',args)).operationId,result.operationId);
+ assert.notEqual((await f.set(r,randomUUID(),'Other','7',args)).status,'succeeded');
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='struct-extra'?0:1);
+});
 for(const gvl of [false,true])test('resident add-initializer inserts once at the original semicolon '+(gvl?'GVL':'POU'),async t=>{
  const f=await initializerFixture(t,gvl),node=f.n.state.nodes[OBJ];
  for(const [name,type,old] of scalarCases)node.declaration=node.declaration.replace(name+' : '+type+' := '+old,name+' : '+type+' (* 中文 😀 ; *)\r\n ');

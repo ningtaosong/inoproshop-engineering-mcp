@@ -1,6 +1,6 @@
 import {readFileSync as readPackageBytes} from 'node:fs';
 const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json',import.meta.url),'utf8')).version;
-import {beforeStructFieldInput} from './contract-projection.mjs';
+import {beforeStructFieldInput,beforeEmbeddedObjectTypes} from './contract-projection.mjs';
 
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile,writeFile} from 'node:fs/promises';import {randomUUID,createHash} from 'node:crypto';
 import {z} from 'zod';
@@ -124,7 +124,7 @@ test('historical initializer contract projection retains old rules',async()=>{
  const baseline=JSON.parse(await readFile(new URL('./fixtures/variable-initializer-add-legacy-contracts.json',import.meta.url)));
  for(const [name,b] of Object.entries(baseline)){
   const input=beforeStructFieldInput(name,z.toJSONSchema(schemas[name]));if(name==='variable_edit')input.properties.action.enum=input.properties.action.enum.filter(x=>x!=='add-initializer');
-  assert.deepEqual(input,b.input,name);assert.deepEqual(z.toJSONSchema(outputSchemas[name]),b.output,name);
+  assert.deepEqual(input,b.input,name);assert.deepEqual(beforeEmbeddedObjectTypes(name,z.toJSONSchema(outputSchemas[name])),b.output,name);
  }
  assert.equal(Object.keys(schemas).length,38);
  const q={...action,requestId:randomUUID(),projectId:randomUUID(),applicationId:app,objectId:obj,expectedHash:'a'.repeat(64),expectedSnapshot:'a'.repeat(64),expectedDiskHash:'a'.repeat(64)};
