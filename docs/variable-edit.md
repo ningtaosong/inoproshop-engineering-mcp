@@ -1,5 +1,7 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
+0.48.0 分支的实际工程覆盖普通根 PROGRAM 和根 GVL。两端逐次自动保存并明确编译，各为 0 错误、0 警告。[验收与退出复验记录](resident-variable-set-type-0480.md)
+
 0.48.0 功能分支支持在常驻工程中用 `set-type` 同时修改类型与显式字面初值。目标为根普通 ST POU 的 `VAR` 或根 GVL 的 `VAR_GLOBAL`，对象须无子对象，声明块唯一，变量须为已有的 BOOL、DINT 或 TIME 单变量。传入从当前完整声明读到的 `expectedOldType`、`expectedOldInitializer`、版本，以及明确要求的新 `type` 和 `initializer`。服务保留中间的注释、空白和换行，实际修改读回后自动保存一次，使用位置保持原样。同类型同初值不保存，编译须明确请求。
 
 main 的 0.47.0 候选版将三种常驻编辑扩展到 Application 根下无子对象的普通 ST FUNCTION_BLOCK。用当前对象读回的版本和显式 `section` 选择已有且唯一的普通 `VAR_INPUT` 或 `VAR_OUTPUT`。限 BOOL、DINT、TIME 单变量。`add` 传新名称、类型和字面初值；`set-initializer` 传当前读出的 `expectedOldInitializer` 和新值；`add-initializer` 只给尚无显式初值的变量补值。同名歧义、目标区缺失或带修饰时停止。实际修改经读回后自动保存全部未保存内容，工程保持打开。[功能块范围与验证](resident-fb-interface-0470.md)
