@@ -8,9 +8,12 @@ NEW='50000000-0000-4000-8000-000000000001'
 METHOD='f8a58466-d7f6-439f-bbb8-d4600e41d099'
 
 class PouCreateCases(unittest.TestCase):
-    setUp=fixtures.Cases.setUp
-    call=fixtures.Cases.call
-    read=fixtures.Cases.read
+    def setUp(self):
+        fixture=fixtures.Cases('test_many_separate_requests_same_handle')
+        fixture.setUp()
+        self.native=fixture.native
+        self.call=fixture.call
+        self.read=fixture.read
 
     def prepare(self,kind='function',return_type='TIME',fault=None):
         name='NewItem'
