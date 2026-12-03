@@ -54,6 +54,54 @@ class InitializerCases(unittest.TestCase):
     def test_native_pou(self): self.exercise(False)
     def test_native_gvl(self): self.exercise(True)
 
+    def add(self, name, declaration, literal, alter=None):
+        r = self.fx.call('read', objectId=f.OBJ)['data']
+        raw = r['declaration']
+        start = raw.index(declaration) + len(declaration)
+        self.assertEqual(raw[start], ';')
+        insertion = ' := ' + literal
+        expected = raw[:start] + insertion + raw[start:]
+        patch = dict(start=len(raw[:start].encode('utf-16-le'))//2, before='', after=insertion,
+                     declarationHash=hashlib.sha256(expected.encode('utf-8')).hexdigest())
+        args = dict(action='add-initializer', name=name, initializer=literal, objectId=f.OBJ, literalPatch=patch,
+                    expectedHash=r['contentHash'], expectedSnapshot=r['snapshot'], expectedDiskHash=r['diskHash'],
+                    expectedResidentVersion=r['residentVersion'])
+        if alter:
+            alter(args)
+        return self.fx.call('set_initializer', **args), expected
+
+    def exercise_add(self, gvl):
+        self.configure(gvl)
+        tail = u' (* 中文 😀 ; *)\r\n  '
+        decl = self.item.textual_declaration
+        for old in [' := FALSE',' := 17',' := T#5s']:
+            decl.text = decl.text.replace(old, tail)
+        implementation = self.item.textual_implementation.text
+        for name, typ, value in [('A','BOOL','TRUE'), ('B','DINT','2147483647'), ('C','TIME','T#8s')]:
+            r, expected = self.add(name, name+' : '+typ+tail, value)
+            self.assertEqual(r['status'], 'succeeded', r)
+            self.assertEqual(decl.text, expected)
+            self.assertEqual(self.item.textual_implementation.text, implementation)
+            self.assertEqual(r['data']['saveCalls'], 1)
+            self.assertEqual(r['data']['compileCalls'], 0)
+            self.assertFalse(r['data']['closed'])
+        self.assertEqual(self.fx.saves, 3)
+
+    def test_native_add_pou(self): self.exercise_add(False)
+    def test_native_add_gvl(self): self.exercise_add(True)
+
+    def test_add_rejects_wrong_span_value_or_result_before_dispatch(self):
+        self.configure(True)
+        decl = self.item.textual_declaration
+        decl.text = decl.text.replace(' := FALSE','')
+        for patch in [dict(start=0),dict(start=-1),dict(start=9999),dict(before='FALSE'),dict(after='TRUE'),dict(declarationHash='0'*64)]:
+            r,_ = self.add('A','A : BOOL','TRUE',lambda a: a['literalPatch'].update(patch))
+            self.assertEqual(r['status'], 'conflict', r)
+        r,_ = self.add('A','A : BOOL','TRUE',lambda a: a.update(expectedOldInitializer=''))
+        self.assertEqual(r['status'], 'conflict', r)
+        self.assertEqual(self.fx.adapter.attempts['replace'], 0)
+        self.assertEqual(self.fx.saves, 0)
+
     def test_wrong_native_target_versions_or_span_never_write(self):
         self.configure(True)
         for key in ['expectedHash','expectedSnapshot','expectedDiskHash','expectedResidentVersion']:
