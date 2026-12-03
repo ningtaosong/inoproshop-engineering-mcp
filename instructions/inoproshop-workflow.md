@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.51.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.52.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
@@ -258,7 +258,7 @@ variable_inspect对精确Application的现有支持源码做声明解析，不�
    FUNCTION 创建必须显式 returnType=DINT/BOOL/INT/REAL/TIME 之一，首部须同名 FUNCTION name : 对应类型（类型后换行）；参数仍用大写枚举，声明名称/类型沿用不区分大小写核对。不传、未列类型或首部不符时停止，不替换或退化为DINT。此白名单只限创建，读取/检索/比较既有其他返回类型保留原文。其他两类不得传 returnType；三类均提供完整声明与实现。
    创建后按新 GUID、原生 POU 身份、类型首部、函数返回声明及全文核对；本次未取得可用的独立类型/返回值 getter，pouTypeSource 明示此依据，不假称独立属性读回。PROGRAM/FUNCTION 保留 objectType=st_pou，pouType 细分；FB 仍为 function_block。
    PROGRAM 不自动加入任务。要求接入时，在授权已有程序中使用可编译的程序调用，再由程序调用函数，不能把闲置对象或未编译当成接入通过，不修改任务配置。resident 核对新对象后自动保存并保持打开，按要求编译。batch 保存重开、必要复编。均按新 GUID 全文读回，比较按需，未验运行。
-   GVL/结构体/普通枚举/一维定长数组按上面的声明类流程使用 declaration_create；读取无实现标记后只提交声明，不能虚构实现区。声明类创建与接入同样完成编译/保存重开/必要复编及目标全文读回；基线及前后比较仅在用户要求时执行，不改变历史快照按Application相对路径+类型匹配规则。
+   GVL/结构体/普通枚举/一维定长数组按上面的声明类流程使用 declaration_create；读取无实现标记后只提交声明，不能虚构实现区。resident创建后自动保存并按新GUID读回，按需编译。batch接入按原流程编译、保存重开、必要复编并读回。仅要求时比较，历史快照按Application相对路径+类型匹配。
    OBJECT_EXISTS 不允许覆盖、改名已有对象或偷偷换名绕过用户意图；SNAPSHOT_CONFLICT 先重新核对工程。
    每个业务动作使用全新的 requestId。相同动作丢失响应时查询或复用原 requestId，不分配新编号重试。
    本版是批处理模式：创建和修改会保存到用户指定工程并重开读回；project_save 仍是最终交付确认。

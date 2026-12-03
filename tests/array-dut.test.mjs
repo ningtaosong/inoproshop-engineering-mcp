@@ -1,3 +1,4 @@
+import {beforeEmbeddedObjectTypes} from './contract-projection.mjs';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {readFile,copyFile} from 'node:fs/promises';import path from 'node:path';import {spawnSync} from 'node:child_process';
 import {z} from 'zod';
@@ -11,7 +12,7 @@ const create=(s,snapshot)=>({...target(s),requestId:'array-create',parentId:app,
 
 test('array is an additive nineteen-tool contract extension with every legacy schema preserved',async()=>{
  const old=JSON.parse(await readFile('tests/fixtures/array-legacy-contracts.json','utf8'));assert.equal(Object.keys(schemas).length,38);
- for(const t of old.tools){assert.deepEqual(withoutArrayExtension(z.toJSONSchema(schemas[t.name],{io:'input'})),t.inputSchema,t.name+' input');assert.deepEqual(withoutArrayExtension(z.toJSONSchema(outputSchemas[t.name])),t.outputSchema,t.name+' output');}
+ for(const t of old.tools){assert.deepEqual(withoutArrayExtension(z.toJSONSchema(schemas[t.name],{io:'input'})),t.inputSchema,t.name+' input');assert.deepEqual(withoutArrayExtension(beforeEmbeddedObjectTypes(t.name,z.toJSONSchema(outputSchemas[t.name]))),t.outputSchema,t.name+' output');}
  const args=create({projectId:app},'a'.repeat(64));assert(schemas.declaration_create.safeParse(args).success);
  for(const extra of [{dimensions:1},{baseType:'DINT'},{implementation:''},{objectType:'alias'},{targetKind:'pool'}])assert(!schemas.declaration_create.safeParse({...args,...extra}).success);
 });

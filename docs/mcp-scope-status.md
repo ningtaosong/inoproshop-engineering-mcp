@@ -8,7 +8,7 @@
 
 ## 产品边界
 
-main 当前为 0.51.0 候选版。已在同一常驻工程中验证 Application 根级 ST `PROGRAM`、`FUNCTION_BLOCK` 和 `FUNCTION` 创建。每次创建自动保存一次，编译须明确请求。[限定范围及工程验收](resident-pou-create-0510.md)
+main 当前为 0.52.0 候选版。Application 根 GVL、普通 STRUCT、普通 enum 及限定一维 DINT 数组可在常驻工程中创建并自动保存一次，编译须明确请求。[声明创建范围与验收](resident-declaration-create-0520.md) · [ST POU 创建](resident-pou-create-0510.md)
 
 从 0.50.0 起，常驻根 GVL 可编辑完整、非空的具名聚合初值，支持替换一个已有显式值或补写一个缺少显式值的直接字段。类型须为同一 Application 的根 STRUCT，全部直接字段均为普通 BOOL、DINT 或 TIME。补写时若该成员已有值，请求会被拒绝。[成员替换](resident-set-member-initializer-0490.md) · [成员补写与关闭取证边界](resident-add-member-initializer-0500.md) 常驻根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL 也支持同步修改已有单变量的类型和显式初值。[类型与初值同步修改](resident-variable-set-type-0480.md)
 
@@ -56,7 +56,7 @@ main 当前为 0.51.0 候选版。已在同一常驻工程中验证 Application 
 | `io_mapping_inspect` | 原路线 S8b | [已验 AM610 HIGH_SPEED_IO 连接器 2 只读查询](io-mapping-inspect.md) |
 | `device_inspect` | 0.17 既有基线 | 目标设备的可访问身份、连接器和离线参数，不等于完整配置 |
 | `pou_create` | 0.17 既有基线 | 根级 ST POU 创建；PROGRAM 不自动绑定任务，FUNCTION 返回类型有限定 |
-| `declaration_create` | 0.17 既有基线 | 根 GVL／结构体及[限定枚举](enum-dut.md)、[一维数组 DUT](array-dut.md) |
+| `declaration_create` | 批处理已交付；0.52.0 已验证[常驻根声明创建](resident-declaration-create-0520.md#真实工程验收) | 根 GVL／结构体及[限定枚举](enum-dut.md)、[一维数组 DUT](array-dut.md) |
 | `method_create` | 原路线 S2a | [PUBLIC ST Method](methods.md)，void／DINT |
 | `property_create` | 原路线 S2b | [PUBLIC DINT Property/Get/Set](properties.md)，不自动改造已有属性 |
 | `code_apply_change` | 0.17 既有基线 | 受保护的限定源码修改，子对象范围见各专题，不是任意工程配置写入 |

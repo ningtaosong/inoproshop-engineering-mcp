@@ -1,5 +1,5 @@
 import path from 'node:path';
-import {pouDeclarationMatches} from './contracts.js';
+import {pouDeclarationMatches,declarationMatches,arrayBounds} from './contracts.js';
 import {readJson,codeHash} from './storage.js';
 import {residentHash,residentDependencies,residentVersion,residentObject,residentInitializerPlan} from './resident.js';
 import {buildStateView} from './resident-build.js';
@@ -12,25 +12,29 @@ export const saveReady=(request:any,state:any)=>({scheme:SAVE_POLICY,requestHash
 export const saveAuthorization=(request:any,ready:any,image:any)=>({scheme:SAVE_POLICY,requestHash:residentHash(request),readyHash:residentHash(ready),beforeDisk:image});
 
 // Independent verification before authorizing public save. Only the specified
-// source edit or one requested root POU addition may change the snapshot.
+// source edit or one requested root object addition may change the snapshot.
 export async function verifyWrittenState(request:any,directory:string) {
  const [before,checkpoint,pre,dispatch,after,check]=await Promise.all(['before','checkpoint','predispatch','dispatch','after','verification'].map(n=>readJson(path.join(directory,n+'.json'))));
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  const expected=structuredClone(deps);let action:string,insertion:any;
- if(request.command==='create_pou'){
+ if(request.command==='create_pou'||request.command==='create_declaration'){
+  const isPou=request.command==='create_pou';
   const {state,objectId}=await readJson(path.join(directory,'factory.json'));
   const obj=residentObject(state,objectId,a.applicationId);
   const parent=before.state.nodes[a.applicationId];
   const collision=Object.values<any>(before.state.nodes).some(n=>n.nativeTypeId!=='f8a58466-d7f6-439f-bbb8-d4600e41d099'&&n.path.at(-1)?.toLowerCase()===a.name.toLowerCase()&&(n.applicationId===a.applicationId||n.applicationId===null&&n.declaration!==null));
-  if(!parent||a.parentId!==a.applicationId||a.expectedSnapshot!==residentHash(deps)||collision||before.state.nodes[objectId]||!equal(obj.path,[...parent.path,a.name])||
-    !obj.hasImplementation||!pouDeclarationMatches(a.pouType,a.name,obj.declaration,a.returnType)||!pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))throw Error('POU factory target or header differs');
+  if(!parent||a.parentId!==a.applicationId||a.expectedSnapshot!==residentHash(deps)||collision||before.state.nodes[objectId]||!equal(obj.path,[...parent.path,a.name]))throw Error('Factory target or snapshot differs');
+  if(isPou){
+   if(!obj.hasImplementation||!pouDeclarationMatches(a.pouType,a.name,obj.declaration,a.returnType)||!pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))throw Error('POU factory header differs');
+  }else if(obj.objectType!==a.objectType||!declarationMatches(a.objectType,a.name,a.declaration,true)||!declarationMatches(a.objectType,a.name,obj.declaration)||
+    a.objectType==='array'&&!equal(arrayBounds(a.name,a.declaration),arrayBounds(a.name,obj.declaration)))throw Error('Declaration factory kind or array bounds differ');
   const node=state.nodes[objectId];
-  if(!equal(Object.keys(node).sort(),['applicationId','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path']))throw Error('Unexpected POU node fields');
+  if(!equal(Object.keys(node).sort(),['applicationId','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path']))throw Error('Unexpected created node fields');
   const factoryState={...before.state,nodes:{...before.state.nodes,[objectId]:node}};
-  const written={...node,declaration:a.declaration,implementation:a.implementation};
-  if(!equal(pre.state,before.state)||!equal(state,factoryState)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[objectId]:written}}))throw Error('POU creation changed other project state');
-  action='create-pou';expected.nodes[objectId]=written;
+  const written={...node,declaration:a.declaration,implementation:isPou?a.implementation:null};
+  if(!equal(pre.state,before.state)||!equal(state,factoryState)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[objectId]:written}}))throw Error('Creation changed other project state');
+  action=isPou?'create-pou':'create-declaration';expected.nodes[objectId]=written;
  }else{
   const object=residentObject(before.state,a.objectId,a.applicationId);
   if(a.expectedHash!==object.contentHash)throw Error('Save target content differs');

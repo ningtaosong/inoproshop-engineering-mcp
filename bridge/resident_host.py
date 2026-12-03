@@ -134,7 +134,7 @@ def start():
                 Thread.Sleep(50)
         def service(self,req):
             self.capture();self.admission(req)
-            if req['command'] in ('set_initializer','create_pou') and read(os.path.join(self.directory,'request.json'))!=req:
+            if req['command'] in ('set_initializer','create_pou','create_declaration') and read(os.path.join(self.directory,'request.json'))!=req:
                 raise ValueError('Queued request differs from original service plan')
             self.evidence('request-entered.json',dict(launchId=intent['launchId'],processIdentity=identity,requestHash=core['digest'](req)))
             self.ownership.begin(req)

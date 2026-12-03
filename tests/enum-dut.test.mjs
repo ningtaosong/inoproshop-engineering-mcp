@@ -1,3 +1,4 @@
+import {beforeEmbeddedObjectTypes} from './contract-projection.mjs';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {readFile,writeFile,copyFile} from 'node:fs/promises';import path from 'node:path';import {spawnSync} from 'node:child_process';
 import {z} from 'zod';import {schemas,outputSchemas,declarationMatches} from '../dist/contracts.js';
@@ -14,7 +15,7 @@ const invalid=[declaration.replace('TYPE E_State','TYPE Other'),declaration.repl
 test('十九工具和旧Schema兼容，仅允许声明对象类型枚举的加法扩展',async()=>{
  const old=JSON.parse(await readFile('tests/fixtures/enum-legacy-contracts.json','utf8'));
  assert.equal(Object.keys(schemas).length,38);assert.equal(old.toolCount,19);
- for(const t of old.tools){assert.deepEqual(withoutEnumExtension(z.toJSONSchema(schemas[t.name],{io:'input'})),t.inputSchema,t.name+' input');assert.deepEqual(withoutEnumExtension(z.toJSONSchema(outputSchemas[t.name])),t.outputSchema,t.name+' output');}
+ for(const t of old.tools){assert.deepEqual(withoutEnumExtension(z.toJSONSchema(schemas[t.name],{io:'input'})),t.inputSchema,t.name+' input');assert.deepEqual(withoutEnumExtension(beforeEmbeddedObjectTypes(t.name,z.toJSONSchema(outputSchemas[t.name]))),t.outputSchema,t.name+' output');}
  const a={requestId:'x',projectId:app,applicationId:app,parentId:app,expectedSnapshot:'a'.repeat(64),name:'E_State',objectType:'enum',declaration};
  assert(schemas.declaration_create.safeParse(a).success);
  for(const extra of [{baseType:'INT'},{members:[]},{implementation:''},{objectType:'alias'}])assert.equal(schemas.declaration_create.safeParse({...a,...extra}).success,false);
