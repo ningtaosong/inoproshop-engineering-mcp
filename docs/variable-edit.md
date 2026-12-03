@@ -1,5 +1,7 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
+0.49.0 功能分支将 `set-member-initializer` 扩展到常驻根 GVL。在同一 Application 内分别读回 GVL 和根 STRUCT DUT，结合最新工程、磁盘、常驻版本以及 typeObjectId、expectedTypeHash、expectedOldInitializer，替换已有具名聚合中的一个显式字面值。当前常驻对象读取要求 DUT 全部字段均为可完整解析的普通 BOOL、DINT 或 TIME；类型同名、缺少成员或版本变化时停止。实际修改读回后自动保存一次并保持打开，同值不保存。补写缺失成员仍走原 batch 流程。
+
 0.48.0 的实际工程覆盖普通根 PROGRAM 和根 GVL。两端逐次自动保存并明确编译，各为 0 错误、0 警告。[验收与退出复验记录](resident-variable-set-type-0480.md)
 
 main 的 0.48.0 候选版支持在常驻工程中用 `set-type` 同时修改类型与显式字面初值。目标为根普通 ST POU 的 `VAR` 或根 GVL 的 `VAR_GLOBAL`，对象须无子对象，声明块唯一，变量须为已有的 BOOL、DINT 或 TIME 单变量。传入从当前完整声明读到的 `expectedOldType`、`expectedOldInitializer`、版本，以及明确要求的新 `type` 和 `initializer`。服务保留中间的注释、空白和换行，实际修改读回后自动保存一次，使用位置保持原样。同类型同初值不保存，编译须明确请求。

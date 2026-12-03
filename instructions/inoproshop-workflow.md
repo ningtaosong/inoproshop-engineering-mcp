@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.48.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.49.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
@@ -28,7 +28,7 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
 普通 ST FUNCTION_BLOCK 已有且唯一的 VAR_INPUT 或 VAR_OUTPUT 声明块，也可对普通 BOOL／DINT／TIME 单变量使用 variable_edit 的 add 或 set-initializer；必须显式给出 section。新增前核对同一 FB 其他声明区及直接 Method／Property 名称，不凭同名或旧偏移推断目标区。缺失、重复、联合、特殊或解析不全时停止。输入初值在实例初始化时生效；调用显式传参会为该次调用赋值，不能把源码初值当作该调用或运行时实测值。省略 section 时继续使用旧 VAR／VAR_GLOBAL 范围；两种聚合成员动作均不接收 section。
 
 
-batch聚合成员：先variable_inspect定位，再object_read读取精确GVL及同Application根结构体DUT全文/哈希；服务队列内重读并核对唯一类型/字段、对象归属、原值、工程和磁盘版本。set-member-initializer只改已有显式字面值，传expectedOldInitializer；add-member-initializer不传旧值，只向完整非空具名聚合补写缺失的直接BOOL/DINT/TIME字段。两者均传父变量name、memberName、typeObjectId、expectedTypeHash及版本。拒绝歧义、已有成员新增、嵌套、数组或特殊声明；新增只在闭括号前插入，保留其余原文，不创建DUT字段或整个聚合。分页零结果不证明缺失，源码初值不代表运行值。编译、保存重开及读回沿用batch流程。
+聚合成员：batch可先variable_inspect定位；resident用object_list定位。object_read读取根GVL及同Application根STRUCT全文/哈希（resident要求其全部字段为受支持的普通标量）；服务队列内重读并核对唯一类型/字段、对象归属、原值、工程和磁盘版本。set-member-initializer只改已有显式字面值，传expectedOldInitializer；add-member-initializer不传旧值，只向完整非空具名聚合补写缺失的直接BOOL/DINT/TIME字段。两者均传父变量name、memberName、typeObjectId、expectedTypeHash及版本。拒绝歧义、已有成员新增、嵌套、数组或特殊声明；新增只在闭括号前插入，保留其余原文，不创建DUT字段或整个聚合。分页零结果不证明缺失，源码初值不代表运行值。resident仅支持set-member-initializer，绑定最新expectedResidentVersion，读回后自动保存并保持打开；batch沿用原编译、保存重开及读回流程。
 
 ## S5b 已有占位符的应用级显式解析
 
