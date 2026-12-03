@@ -1,7 +1,7 @@
 import path from 'node:path';
-import {pouDeclarationMatches,declarationMatches,arrayBounds} from './contracts.js';
+import {pouDeclarationMatches,declarationMatches,arrayBounds,methodDeclarationMatches} from './contracts.js';
 import {readJson,codeHash} from './storage.js';
-import {residentHash,residentDependencies,residentVersion,residentObject,residentInitializerPlan} from './resident.js';
+import {residentHash,residentDependencies,residentVersion,residentObject,residentMethod,residentMethodParent,residentEditTarget,residentInitializerPlan} from './resident.js';
 import {buildStateView} from './resident-build.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
 
@@ -18,25 +18,33 @@ export async function verifyWrittenState(request:any,directory:string) {
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  const expected=structuredClone(deps);let action:string,insertion:any;
- if(request.command==='create_pou'||request.command==='create_declaration'){
-  const isPou=request.command==='create_pou';
+ if(request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'){
+  const isPou=request.command==='create_pou',isMethod=request.command==='create_method';
   const {state,objectId}=await readJson(path.join(directory,'factory.json'));
-  const obj=residentObject(state,objectId,a.applicationId);
-  const parent=before.state.nodes[a.applicationId];
-  const collision=Object.values<any>(before.state.nodes).some(n=>n.nativeTypeId!=='f8a58466-d7f6-439f-bbb8-d4600e41d099'&&n.path.at(-1)?.toLowerCase()===a.name.toLowerCase()&&(n.applicationId===a.applicationId||n.applicationId===null&&n.declaration!==null));
-  if(!parent||a.parentId!==a.applicationId||a.expectedSnapshot!==residentHash(deps)||collision||before.state.nodes[objectId]||!equal(obj.path,[...parent.path,a.name]))throw Error('Factory target or snapshot differs');
-  if(isPou){
-   if(!obj.hasImplementation||!pouDeclarationMatches(a.pouType,a.name,obj.declaration,a.returnType)||!pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))throw Error('POU factory header differs');
-  }else if(obj.objectType!==a.objectType||!declarationMatches(a.objectType,a.name,a.declaration,true)||!declarationMatches(a.objectType,a.name,obj.declaration)||
-    a.objectType==='array'&&!equal(arrayBounds(a.name,a.declaration),arrayBounds(a.name,obj.declaration)))throw Error('Declaration factory kind or array bounds differ');
+  const parent=before.state.nodes[a.parentId];
+  if(!parent||a.expectedSnapshot!==residentHash(deps)||before.state.nodes[objectId])throw Error('Factory target or snapshot differs');
+  if(isMethod){
+   const obj=residentMethod(state,objectId,a.applicationId,false),fb=residentMethodParent(before.state,a.parentId,a.applicationId);
+   if(obj.parentId!==a.parentId||!equal(obj.path,[...fb.path,a.name])||obj.methodReturnType!==a.returnType||fb.contentHash!==a.expectedParentHash||before.diskHash!==a.expectedDiskHash||
+      !methodDeclarationMatches(a.name,a.declaration,a.returnType,a.access)||Object.values<any>(before.state.nodes).some(n=>n.parentId===a.parentId&&n.path.at(-1)?.toLowerCase()===a.name.toLowerCase()))throw Error('Method factory, parent version or direct child namespace differs');
+  }else{
+   const obj=residentObject(state,objectId,a.applicationId);
+   if(!equal(obj.path,[...parent.path,a.name]))throw Error('Factory target path differs');
+   const collision=Object.values<any>(before.state.nodes).some(n=>n.nativeTypeId!=='f8a58466-d7f6-439f-bbb8-d4600e41d099'&&n.path.at(-1)?.toLowerCase()===a.name.toLowerCase()&&(n.applicationId===a.applicationId||n.applicationId===null&&n.declaration!==null));
+   if(a.parentId!==a.applicationId||collision)throw Error('Factory target or snapshot differs');
+   if(isPou){
+    if(!obj.hasImplementation||!pouDeclarationMatches(a.pouType,a.name,obj.declaration,a.returnType)||!pouDeclarationMatches(a.pouType,a.name,a.declaration,a.returnType))throw Error('POU factory header differs');
+   }else if(obj.objectType!==a.objectType||!declarationMatches(a.objectType,a.name,a.declaration,true)||!declarationMatches(a.objectType,a.name,obj.declaration)||
+     a.objectType==='array'&&!equal(arrayBounds(a.name,a.declaration),arrayBounds(a.name,obj.declaration)))throw Error('Declaration factory kind or array bounds differ');
+  }
   const node=state.nodes[objectId];
   if(!equal(Object.keys(node).sort(),['applicationId','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path']))throw Error('Unexpected created node fields');
   const factoryState={...before.state,nodes:{...before.state.nodes,[objectId]:node}};
-  const written={...node,declaration:a.declaration,implementation:isPou?a.implementation:null};
+  const written={...node,declaration:a.declaration,implementation:isPou||isMethod?a.implementation:null};
   if(!equal(pre.state,before.state)||!equal(state,factoryState)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[objectId]:written}}))throw Error('Creation changed other project state');
-  action=isPou?'create-pou':'create-declaration';expected.nodes[objectId]=written;
+  action=isMethod?'create-method':isPou?'create-pou':'create-declaration';expected.nodes[objectId]=written;
  }else{
-  const object=residentObject(before.state,a.objectId,a.applicationId);
+  const object=request.command==='change'?residentEditTarget(before.state,a):residentObject(before.state,a.objectId,a.applicationId);
   if(a.expectedHash!==object.contentHash)throw Error('Save target content differs');
   if(request.command==='add_struct_field'){
    if(object.objectType!=='structure'||a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash)throw Error('Struct target/version differs');
@@ -47,6 +55,11 @@ export async function verifyWrittenState(request:any,directory:string) {
    const plan=residentInitializerPlan(before.state,object,a);
    if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
    action=a.action;expected.nodes[a.objectId].declaration=plan.declaration;
+  }else if(request.command==='change'&&object.objectType==='method'){
+   if(typeof a.implementation!=='string'||(object.declaration===a.declaration&&object.implementation===a.implementation))throw Error('Method save requires changed source');
+   const node={...before.state.nodes[a.objectId],declaration:a.declaration,implementation:a.implementation};
+   if(!equal(pre.state,before.state)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[a.objectId]:node}}))throw Error('Method edit changed other project state');
+   expected.nodes[a.objectId]=node;action='replace-method-text';
   }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
    action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
   }else throw Error('Unsupported resident write');

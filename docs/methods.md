@@ -1,5 +1,15 @@
 # 功能块原生 ST Method（S2a）
 
+## 0.53.0 常驻候选
+
+在同一已打开的工程中，用 `object_list` 定位选定 Application 根的普通 ST FUNCTION_BLOCK，再用 `object_read` 取得父 FB 的全文、哈希、快照和磁盘版本。`method_create` 在此父节点下创建直接的 PUBLIC void 或 DINT Method。同父的全部直接子对象共用名称空间；不同父节点下的同名 Method 按父 GUID 和完整路径区分。
+
+修改已有 Method 时，从最新 `object_read` 取得 `expectedHash` 和 `expectedResidentVersion`，向 `code_apply_change` 传入 `objectType=method`、父 GUID、完整声明及实现。修改须保留原名称、PUBLIC、返回类型和父关系。实际修改通过全文读回后，MCP 将工程的全部未保存内容一次保存至原路径并保持工程打开。无变化或只读时不保存。单独请求编译时使用当前内存工程，编译不保存。
+
+带子对象的普通根 FB 可用于读取和定位 Method；原根 POU 实现区和变量编辑仍要求父 POU 无子对象。Property、继承、接口、重载、改名、移动和删除沿用各自既有范围。本节描述候选功能，真实工程验收另行记录。
+
+## 0.19.0 批处理记录
+
 本文保留0.19.0的Method范围和验收归属。0.20.0候选新增的只读Property/Get见[属性说明](properties.md)，Set仍未开放。
 
 0.19.0候选版新增 `method_create`，共24项工具。读取、修改复用object_list、object_read、code_apply_change；不增加通用脚本执行通道。原23项调用继续兼容，相关输出增加Method元数据，code_apply_change增加显式method目标及parentId。登记仍为v2。
