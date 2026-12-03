@@ -1,6 +1,6 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
-0.47.0 功能分支将三种常驻编辑扩展到 Application 根下无子对象的普通 ST FUNCTION_BLOCK。用当前对象读回的版本和显式 `section` 选择已有且唯一的普通 `VAR_INPUT` 或 `VAR_OUTPUT`。限 BOOL、DINT、TIME 单变量。`add` 传新名称、类型和字面初值；`set-initializer` 传当前读出的 `expectedOldInitializer` 和新值；`add-initializer` 只给尚无显式初值的变量补值。同名歧义、目标区缺失或带修饰时停止。实际修改经读回后自动保存全部未保存内容，工程保持打开。
+0.47.0 功能分支将三种常驻编辑扩展到 Application 根下无子对象的普通 ST FUNCTION_BLOCK。用当前对象读回的版本和显式 `section` 选择已有且唯一的普通 `VAR_INPUT` 或 `VAR_OUTPUT`。限 BOOL、DINT、TIME 单变量。`add` 传新名称、类型和字面初值；`set-initializer` 传当前读出的 `expectedOldInitializer` 和新值；`add-initializer` 只给尚无显式初值的变量补值。同名歧义、目标区缺失或带修饰时停止。实际修改经读回后自动保存全部未保存内容，工程保持打开。[功能块范围与验证](resident-fb-interface-0470.md)
 
 main 的 0.46.0 候选版将 `add` 接入常驻模式。例如已有普通 `VAR` 块，可按用户要求新增 `RetryLimit : DINT := 3;`。先读目标对象，用该次读回的对象、工程、磁盘及常驻版本提交 `name`、`type`、`initializer`，省略 `section`。服务从完整声明核对名称冲突与唯一普通块，在原 `END_VAR` 所在行前插入一行，沿用原行尾格式。每次实际新增经读回后自动保存当前工程的全部未保存内容，工程保持打开。重复请求返回原结果，编译须明确请求。
 
