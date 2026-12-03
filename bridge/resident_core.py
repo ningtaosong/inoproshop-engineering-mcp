@@ -603,11 +603,12 @@ class ResidentSession(object):
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
                     action=args.get('action')
-                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer')
-                        or (action!='add' and 'type' in args)
-                        or ('section' in args and (obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
+                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer','set-type')
+                        or (action not in ('add','set-type') and 'type' in args)
+                        or (action!='set-type' and 'expectedOldType' in args)
+                        or ('section' in args and (action=='set-type' or obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
                             or (action=='set-initializer' and 'expectedOldInitializer' not in args)))
-                        or any(k in args for k in ('expectedOldType','memberName','typeObjectId','expectedTypeHash'))
+                        or any(k in args for k in ('memberName','typeObjectId','expectedTypeHash'))
                         or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
                         raise Rejection('Initializer target or version differs')
                     patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
@@ -631,7 +632,19 @@ class ResidentSession(object):
                     elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old
                           or raw[offset:offset+len(old)*2]!=old.encode('utf-16-le')):
                         raise Rejection('Native initializer span differs from plan')
-                    planned=(raw[:offset]+new.encode('utf-16-le')+raw[offset+len(old)*2:]).decode('utf-16-le')
+                    prefix=raw[:offset]
+                    if action=='set-type':
+                        pos=patch.get('typeStart');old_type=args.get('expectedOldType');target=args.get('type')
+                        if (not valid_scalar_literal(old_type,old) or not valid_scalar_literal(target,new)
+                            or args.get('expectedOldInitializer')!=old or type(pos) not in int_types
+                            or pos<0 or pos+len(old_type)>start):
+                            raise Rejection('Type and initializer require two ordered verified spans')
+                        begin=pos*2;end=begin+len(old_type)*2
+                        if raw[begin:end].upper()!=old_type.encode('utf-16-le'):
+                            raise Rejection('Native variable type differs from the authorized old type')
+                        if old_type!=target:
+                            prefix=raw[:begin]+target.encode('utf-16-le')+raw[end:offset]
+                    planned=(prefix+new.encode('utf-16-le')+raw[offset+len(old)*2:]).decode('utf-16-le')
                     if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
                         raise Rejection('Native initializer result differs from the authorized declaration')
                 elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')

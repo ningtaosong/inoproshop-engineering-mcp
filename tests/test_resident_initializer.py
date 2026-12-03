@@ -51,6 +51,34 @@ class InitializerCases(unittest.TestCase):
         self.assertEqual(self.fx.saves, 3)
         self.assertEqual(self.fx.fixture.projects.opens, 1)
 
+    def test_type_and_initializer_verified_before_single_native_write(self):
+        self.configure(False)
+        middle=u' (* 中文 😀 *)\r\n :=\r '
+        raw=self.item.textual_declaration.text.replace('B : DINT := 17','B : dint'+middle+'17')
+        self.item.textual_declaration.text=raw
+        r=self.fx.call('read',objectId=f.OBJ)['data']
+        def offset(token): return len(raw[:raw.index(token)].encode('utf-16-le'))//2
+        expected=raw.replace('dint'+middle+'17','TIME'+middle+'T#4s')
+        patch=dict(typeStart=offset('dint'), start=offset('17'), before='17', after='T#4s',
+                   declarationHash=hashlib.sha256(expected.encode('utf-8')).hexdigest())
+        args=dict(action='set-type',name='B',type='TIME',initializer='T#4s',objectId=f.OBJ,
+                  expectedOldType='DINT',expectedOldInitializer='17',expectedHash=r['contentHash'],
+                  expectedSnapshot=r['snapshot'],expectedDiskHash=r['diskHash'],expectedResidentVersion=r['residentVersion'])
+        for wrong in [dict(typeStart=-1),dict(typeStart=offset('17')),dict(typeStart=offset(u'\U0001f600')+1),dict(typeStart=0),
+                      dict(start=0),dict(declarationHash='0'*64)]:
+            result=self.fx.call('set_initializer',literalPatch=dict(patch,**wrong),**args)
+            self.assertEqual(result['status'],'conflict',result)
+        for wrong in [dict(expectedOldType='TIME'),dict(section='VAR_INPUT'),dict(expectedOldInitializer='19'),dict(type='BOOL')]:
+            result=self.fx.call('set_initializer',literalPatch=patch,**dict(args,**wrong))
+            self.assertEqual(result['status'],'conflict',result)
+        self.assertEqual(self.fx.adapter.attempts['replace'],0)
+        self.assertEqual(self.fx.saves,0)
+        result=self.fx.call('set_initializer',literalPatch=patch,**args)
+        self.assertEqual(result['status'],'succeeded',result)
+        self.assertEqual(self.item.textual_declaration.text,expected)
+        self.assertEqual(self.fx.adapter.attempts['replace'],1)
+        self.assertEqual(self.fx.saves,1)
+
     def test_native_pou(self): self.exercise(False)
     def test_native_gvl(self): self.exercise(True)
 

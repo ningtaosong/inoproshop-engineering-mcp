@@ -41,12 +41,18 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
       const patch=req.args.literalPatch;
-      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation||patch&&patch.before===patch.after){
+      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
        await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(patch){const raw=before.nodes[OBJ].declaration;n.state.nodes[OBJ].declaration=raw.slice(0,patch.start)+patch.after+raw.slice(patch.start+patch.before.length);}
+       if(patch){
+        const raw=before.nodes[OBJ].declaration,{expectedOldType,type}=req.args;
+        let prefix=raw.slice(0,patch.start);
+        if(req.args.action==='set-type'&&type!==expectedOldType)
+         prefix=raw.slice(0,patch.typeStart)+type+raw.slice(patch.typeStart+expectedOldType.length,patch.start);
+        n.state.nodes[OBJ].declaration=prefix+patch.after+raw.slice(patch.start+patch.before.length);
+       }
        else if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
        if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
        await put('after.json',{state:after,diskHash:req.diskHash});await put('verification.json',{equal:true,expected:actual,actual});
@@ -1064,6 +1070,49 @@ async function initializerFixture(t,gvl=false){
   expectedHash:read.data.contentHash,expectedResidentVersion:read.data.residentVersion,expectedSnapshot:read.data.snapshot,expectedDiskHash:read.data.diskHash,...extra});
  return f;
 }
+for(const gvl of [false,true])test('resident set-type saves a single two-token edit '+(gvl?'GVL':'POU'),async t=>{
+ const f=await initializerFixture(t,gvl),node=f.n.state.nodes[OBJ];
+ const middle=' (* 类型 😀 *)\r\n :=\r ';
+ node.declaration=node.declaration.replace('Count : DINT := 7','Count : dint'+middle+'7');
+ let r=await f.read();
+ for(const [oldType,oldValue,type,value] of [['DINT','7','TIME','T#4s'],['TIME','T#4s','BOOL','FALSE'],['BOOL','FALSE','DINT','-1']]){
+  const args={action:'set-type',expectedOldType:oldType,expectedOldInitializer:oldValue,type};
+  const id=randomUUID(),before=r,from=(oldValue==='7'?'dint':oldType)+middle+oldValue;
+  const expected=before.data.declaration.replace(from,type+middle+value);
+  assert.notEqual(expected,before.data.declaration);
+  const edit=await f.set(before,id,'Count',value,args);
+  assert.equal(edit.status,'succeeded',JSON.stringify(edit));assert.equal(edit.data.saveCalls,1);
+  assert.equal((await f.set(before,id,'Count',value,args)).operationId,edit.operationId);
+  r=await f.read();assert.equal(r.data.declaration,expected);assert.equal(r.data.implementation,before.data.implementation);
+  assert.equal(r.data.diskHash,digest(await fs.readFile(f.file)));
+ }
+ const noOp=await f.set(r,randomUUID(),'Count','-1',{action:'set-type',expectedOldType:'DINT',expectedOldInitializer:'-1',type:'DINT'});
+ assert.equal(noOp.data.noOp,true);assert.equal(f.n.writes,3);assert.equal(f.n.saves,3);assert.equal(f.n.builds,0);
+});
+
+test('resident set-type rejects stale old values and file versions before native dispatch',async t=>{
+ const f=await initializerFixture(t),r=await f.read(),count=f.n.requests.length;
+ const args={action:'set-type',expectedOldType:'DINT',expectedOldInitializer:'7',type:'TIME'};
+ for(const changes of [{expectedOldType:'BOOL'},{expectedOldInitializer:'8'},
+   {expectedResidentVersion:'a'.repeat(64)},{expectedHash:'a'.repeat(64)},{expectedSnapshot:'a'.repeat(64)},{expectedDiskHash:'a'.repeat(64)}]){
+  assert.equal((await f.set(r,randomUUID(),'Count','T#1s',{...args,...changes})).status,'conflict');
+ }
+ assert.equal((await f.set(r,randomUUID(),'Count','T#60001ms',args)).status,'conflict');
+ await fs.appendFile(f.file,'external');
+ assert.equal((await f.set(r,randomUUID(),'Count','T#8s',args)).status,'conflict');
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.saves,0);
+});
+
+for(const fault of ['after-embedded','save-read-mismatch'])test('resident set-type preserves an uncertain edit '+fault,async t=>{
+ const f=await initializerFixture(t,true),r=await f.read(),id=randomUUID();
+ const args={action:'set-type',type:'TIME',expectedOldType:'DINT',expectedOldInitializer:'7'};
+ f.n.fault=fault;
+ const result=await f.set(r,id,'Count','T#1s',args);assert.equal(result.status,'unknown',JSON.stringify(result));
+ assert.equal((await f.set(r,id,'Count','T#1s',args)).operationId,result.operationId);
+ assert.notEqual((await f.set(r,randomUUID(),'Count','T#1s',args)).status,'succeeded');
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='after-embedded'?0:1);
+});
+
 for(const gvl of [false,true])test('resident initializer exact raw scalar edits, no-op, duplicate, explicit build '+(gvl?'GVL':'POU'),async t=>{
  const f=await initializerFixture(t,gvl);let read=await f.read();const originalImpl=read.data.implementation;
  assert.equal(read.data.objectType,gvl?'gvl':'st_pou');
