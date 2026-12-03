@@ -8,7 +8,9 @@
 
 ## 产品边界
 
-main 的 0.47.0 候选版已验证根级无子对象普通 ST 功能块的输入、输出区变量新增、已有初值替换和缺失初值补写。[变量编辑说明](variable-edit.md) · [直接 MCP 与 DSH CLI 验收](resident-fb-interface-0470.md#真实工程结果)
+main 当前为 0.48.0 候选版。常驻根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL 支持同步修改已有单变量的类型和显式初值。[类型与初值同步修改范围及验收](resident-variable-set-type-0480.md)
+
+0.47.0 已验证根级无子对象普通 ST 功能块的输入、输出区变量新增、已有初值替换和缺失初值补写。[变量编辑说明](variable-edit.md) · [直接 MCP 与 DSH CLI 验收](resident-fb-interface-0470.md#真实工程结果)
 
 常驻迁移先做变量连续编辑（普通新增、FB 输入输出、类型与初值同步、聚合成员），随后依次做对象创建与组织、任务配置、库管理。每项先完成所需查询。已合入 main 的 0.46.0 已通过[普通变量新增验收](resident-variable-add-0460.md#真实工程结果)，范围为根普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL，类型限 BOOL、DINT、TIME，要求提供字面初值。更广离线类型和设备参数逐项限定，原生阻断项待新证据，在线能力后置。
 

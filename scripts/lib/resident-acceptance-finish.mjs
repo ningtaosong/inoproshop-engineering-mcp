@@ -6,6 +6,8 @@ import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
+import {closedApplicationBinding} from '../../dist/resident-reopen.js';
 
 export function checkBeforeShutdown(p) {
  assert.ok(p&&p.authorization&&p.projectCloseDecision,'Explicit close decision required');
@@ -56,7 +58,7 @@ export async function readBeforeShutdown({fixed,dataDir,expectedLaunchId,authori
   const [request,result,check]=await Promise.all(['request.json','result.json','service-verification.json'].map(n=>readJson(path.join(ipc,n))));
   assert.equal(request.operationId,op.operationId);assert.equal(request.requestId,op.requestId);assert.equal(request.requestFingerprint,op.fingerprint);
   assert.equal(request.launchId,launchId);assert.equal(request.fileIdentity,fileId);assert.equal(request.diskHash,diskHash);assert.equal(pathKey(request.projectPath),pathKey(s.workingPath));
-  checkSelectedApplication(request,result,op,s.applicationId,s.applications);
+  checkSelectedApplication(request,result,op,s.applicationId,s.applications,s);
   assert.equal(result.status,op.status);assert.equal(residentHash(result.data.residentEvidence),residentHash(op.response.data.residentEvidence));
   assert.equal(check.passed,true);assert.equal(check.launchId,launchId);assert.equal(check.sequence,request.sequence);assert.deepEqual(check.processIdentity,identity);
   assert.equal(check.requestHash,residentHash(request));assert.equal(check.resultHash,residentHash(result));
@@ -74,8 +76,13 @@ export async function readBeforeShutdown({fixed,dataDir,expectedLaunchId,authori
   sessionId:s.sessionId,operationIds:related.map(o=>o.operationId),phase:'IDE closed; owning service intentionally still running'});
 }
 
-export function checkSelectedApplication(request,result,op,applicationId,applications){
+export function checkSelectedApplication(request,result,op,applicationId,applications,registeredSession){
  assert.equal(result?.data?.applicationId,applicationId,'Returned Application differs');
+ if(op.project&&!Object.hasOwn(op.project,'applicationId')){
+  assert(registeredSession&&!Object.hasOwn(op.args,'applicationId')&&!Object.hasOwn(request.args,'applicationId')&&
+   closedApplicationBinding(op,request,result,registeredSession),'Initial open Application binding unconfirmed');
+  return;
+ }
  assert.equal(op?.project?.applicationId,applicationId,'Registered Application differs');
  if(request.command==='inspect'&&!Object.hasOwn(request.args,'applicationId')){
   assert.equal(op.tool,'project_open','Only original project_open may omit Application');
@@ -86,6 +93,25 @@ export function checkSelectedApplication(request,result,op,applicationId,applica
   assert.ok(Array.isArray(candidates[0].path)&&candidates[0].path.length>0&&candidates[0].path.every(x=>typeof x==='string'&&x.length>0));
   assert.deepEqual(candidates,applications,'Session Application list differs');
  }else assert.equal(request.args.applicationId,applicationId,'Requested Application differs');
+}
+
+// Only a fresh operator command can recheck a failed proof. Once EOF is
+// dispatched, even an observation failure cannot authorize a second send.
+export async function waitForFinishCommand(directory,finish,recordFailure){
+ let name='finish.json',dispatched=false;
+ while(!dispatched){
+  let bytes;
+  try{bytes=await fs.readFile(path.join(directory,name),'utf8');}
+  catch(error){if(error.code!=='ENOENT')throw error;await delay(500);continue;}
+  try{
+   await finish(JSON.parse(bytes),()=>{assert(!dispatched,'EOF already dispatched');dispatched=true;});
+   assert(dispatched,'Finish returned before EOF');
+  }catch(error){
+   const nextControl=dispatched?null:'finish-'+randomUUID()+'.json';
+   await recordFailure({name,nextControl,dispatched,error});
+   if(nextControl)name=nextControl;
+  }
+ }
 }
 
 export class AcceptanceFinish {

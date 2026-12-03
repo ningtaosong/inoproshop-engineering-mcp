@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.47.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.48.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
@@ -24,7 +24,7 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
 
 普通ST POU VAR或根GVL VAR_GLOBAL的新建、补写或替换初值优先用variable_edit。按需查变量、读全文取得objectId、contentHash、snapshot和diskHash；目标、旧值、作用域或覆盖不明即停。服务会重新读取原生声明、计算最小差异；不要传旧变量表行号，也不要用 code_apply_change 冒充变量级编辑成功。仅 BOOL、DINT、TIME 的限定字面量；补写用 add-initializer：完整原文确认普通 VAR／根 VAR_GLOBAL 已有唯一单变量尚无显式初值，类型来自原声明，不传 type、旧值或成员参数；已有值即拒绝，旧 set-initializer 仍拒绝缺初值。显式 section=VAR_INPUT/VAR_OUTPUT 可补写普通原生ST FB已有唯一完整无修饰区的缺失初值，其他源码及子对象保持。不处理 Method／Property、联合、AT/RETAIN、别名、数组或聚合。修改后读回目标并真实编译、保存重开；比较仍只在明确要求时执行。其他已授权的源码修改仍可用现有工具；变量级能力不代表运行值写入或自动回滚。
 
-用户明确要求普通 POU VAR 或 Application 根 GVL VAR_GLOBAL 的已有 BOOL／DINT／TIME 单变量同时改类型与显式初值时，先必要读取声明和相关调用；用 variable_edit 的 set-type 明确提供新 type、initializer，并绑定 expectedOldType、expectedOldInitializer 与当前对象/工程/磁盘版本。服务重读原文只改类型及初值，不转换旧值、不自动改使用位置或做语义引用分析。必要调用调整沿用原源码工具，真实编译失败时报告已写入内容与诊断，不擅自扩围或回滚；unknown 停止。VAR_INPUT／VAR_OUTPUT、成员、数组、特殊或缺初值声明不使用 set-type。
+用户明确要求普通 POU VAR 或 Application 根 GVL VAR_GLOBAL 的已有 BOOL／DINT／TIME 单变量同时改类型与显式初值时，先必要读取声明和相关调用；用 variable_edit 的 set-type 明确提供新 type、initializer，并绑定 expectedOldType、expectedOldInitializer 与当前对象/工程/磁盘版本。常驻另绑定该次读回的expectedResidentVersion，读回后自动保存。只改类型和显式初值，不转换旧值或改使用位置。必要调用调整沿用原源码工具，真实编译失败时报告已写入内容与诊断，不擅自扩围或回滚；unknown 停止。VAR_INPUT／VAR_OUTPUT、成员、数组、特殊或缺初值声明不使用 set-type。
 普通 ST FUNCTION_BLOCK 已有且唯一的 VAR_INPUT 或 VAR_OUTPUT 声明块，也可对普通 BOOL／DINT／TIME 单变量使用 variable_edit 的 add 或 set-initializer；必须显式给出 section。新增前核对同一 FB 其他声明区及直接 Method／Property 名称，不凭同名或旧偏移推断目标区。缺失、重复、联合、特殊或解析不全时停止。输入初值在实例初始化时生效；调用显式传参会为该次调用赋值，不能把源码初值当作该调用或运行时实测值。省略 section 时继续使用旧 VAR／VAR_GLOBAL 范围；两种聚合成员动作均不接收 section。
 
 

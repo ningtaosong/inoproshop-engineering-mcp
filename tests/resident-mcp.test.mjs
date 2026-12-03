@@ -7,7 +7,7 @@ import {SAVE_POLICY,saveReady} from '../dist/resident-save.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
 import {verifyClosedResident,verifyHistoricalClosedResident,sameClosedResidentProof,closedApplicationBinding} from '../dist/resident-reopen.js';
-import {EngineeringService} from '../dist/service.js';import {digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {schemas,outputSchemas,VERSION} from '../dist/contracts.js';
+import {EngineeringService} from '../dist/service.js';import {canonical,digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {DomainError,schemas,outputSchemas,VERSION} from '../dist/contracts.js';
 import {waitForOperation} from './operation-wait.mjs';
 import {statusWire} from './status-wire-helper.mjs';
 const APP='10000000-0000-4000-8000-000000000001',OBJ='20000000-0000-4000-8000-000000000001',ST='3b83b776-fb25-43b8-99f2-3c507c9143fc',POU='6f9dac99-8de1-4efc-8465-68ac443b7d08';
@@ -41,12 +41,18 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
       const patch=req.args.literalPatch;
-      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation||patch&&patch.before===patch.after){
+      if(req.command==='change'&&req.args.implementation===before.nodes[OBJ].implementation||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
        await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(patch){const raw=before.nodes[OBJ].declaration;n.state.nodes[OBJ].declaration=raw.slice(0,patch.start)+patch.after+raw.slice(patch.start+patch.before.length);}
+       if(patch){
+        const raw=before.nodes[OBJ].declaration,{expectedOldType,type}=req.args;
+        let prefix=raw.slice(0,patch.start);
+        if(req.args.action==='set-type'&&type!==expectedOldType)
+         prefix=raw.slice(0,patch.typeStart)+type+raw.slice(patch.typeStart+expectedOldType.length,patch.start);
+        n.state.nodes[OBJ].declaration=prefix+patch.after+raw.slice(patch.start+patch.before.length);
+       }
        else if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
        if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
        await put('after.json',{state:after,diskHash:req.diskHash});await put('verification.json',{equal:true,expected:actual,actual});
@@ -575,6 +581,102 @@ test('retained shutdown: production current operations and normal exit avoid his
  assert.equal(x.events[2].data.operations.length,2);assert.equal(x.events[2].data.historicalStatusRead,false);
  for(let i=0;i<locks.length;i++)assert.deepEqual(await fs.readFile(locks[i].file),images[i]);
 });
+test('retained shutdown: unsupported resident search before dispatch permits EOF after normal IDE exit',async t=>{
+ const f=await fixture(t),read=await f.read();
+ assert.equal(read.status,'succeeded');
+ const nativeCount=f.n.requests.length;
+ const rejected=await f.call('project_search',{...f.target,query:'Logic'});
+ assert.equal(rejected.status,'unsupported');
+ assert.equal(rejected.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+ const op=await f.service.store.operation(rejected.operationId);
+ assert.deepEqual(op.response,rejected);
+ assert.equal(op.resident,undefined);
+ assert.equal(op.bridge,undefined);
+ assert.equal(f.n.requests.length,nativeCount);
+ await assert.rejects(fs.lstat(f.service.store.file('ipc/'+op.operationId)),{code:'ENOENT'});
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.deepEqual(x.errors,[]);
+ assert.deepEqual(x.counts,{status:0,release:0,close:1});
+ const rows=x.events.find(e=>e.event==='lease-retained').data.operations;
+ assert.deepEqual(rows.map(row=>row.operationId),[f.opened.operationId,read.operationId,op.operationId]);
+ assert(rows.slice(0,2).every(row=>/^[0-9a-f]{64}$/.test(row.evidenceHash)));
+ assert.deepEqual(rows[2],{operationId:op.operationId,operationHash:digest(canonical(op)),rejectedBeforeDispatch:true});
+});
+for(const fault of ['terminal row changed','bridge','resident','running','unknown','late IPC','missing native receipt'])
+ test('retained shutdown refuses unsupported search with '+fault,async t=>{
+  const f=await fixture(t),read=await f.read();
+  const rejected=await f.call('project_search',{...f.target,query:'Logic'});
+  assert.equal(rejected.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+  const store=f.service.store,op=await store.operation(rejected.operationId);
+  const directory=store.file('ipc/'+op.operationId);
+  if(fault==='late IPC')await fs.mkdir(directory);
+  else if(fault==='missing native receipt'){
+   const native=await store.operation(read.operationId);
+   await fs.rename(path.join(native.bridge.directory,'completed.json'),path.join(f.root,'removed-completion.json'));
+  }else{
+   if(fault==='terminal row changed')op.response.summary+=' altered';
+   if(fault==='bridge')op.bridge={directory};
+   if(fault==='resident')op.resident=true;
+   if(fault==='running'||fault==='unknown')op.status=fault;
+   await store.saveOp(op);
+  }
+  await closedFixture(f);
+  const x=retainedLifecycle(f);await x.life.request('stdin-end');
+  assert.equal(x.errors[0]?.code,fault==='missing native receipt'?'SHUTDOWN_EVIDENCE_UNCONFIRMED':'SHUTDOWN_OPERATION_UNCONFIRMED');
+  assert.equal(x.counts.release,0);
+ });
+test('retained shutdown refuses the same unsupported code after native dispatch',async t=>{
+ const f=await fixture(t),execute=f.service.adapter.executeResident;
+ f.service.adapter.executeResident=async(...args)=>{
+  await execute(...args);
+  throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','test error after dispatch');
+ };
+ const result=await f.read(),op=await f.service.store.operation(result.operationId);
+ assert.equal(result.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+ assert.equal(op.status,'unsupported');
+ assert.equal(op.resident,true);
+ assert(f.n.requests.some(req=>req.operationId===op.operationId));
+ await fs.access(path.join(op.bridge.directory,'completed.json'));
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0]?.code,'SHUTDOWN_OPERATION_UNCONFIRMED');
+ assert.equal(x.counts.release,0);
+});
+test('retained shutdown does not infer pre-dispatch proof from an error code and absent IPC',async t=>{
+ const f=await fixture(t),guard=f.service.guardPending.bind(f.service);
+ f.service.guardPending=async(tool,args,exclude,...rest)=>{
+  if(tool==='project_search'&&exclude)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','test error outside the resident tool guard');
+  return guard(tool,args,exclude,...rest);
+ };
+ const result=await f.call('project_search',{...f.target,query:'Logic'});
+ const op=await f.service.store.operation(result.operationId);
+ assert.equal(op.response.error.code,'RESIDENT_TOOL_NOT_ADAPTED');
+ assert.equal(op.status,'unsupported');
+ assert.equal(op.bridge,undefined);
+ assert.equal(op.resident,undefined);
+ await assert.rejects(fs.lstat(f.service.store.file('ipc/'+op.operationId)),{code:'ENOENT'});
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0]?.code,'SHUTDOWN_OPERATION_UNCONFIRMED');
+ assert.equal(x.counts.release,0);
+});
+test('retained shutdown refuses unpublished unsupported search',async t=>{
+ const f=await fixture(t),store=f.service.store,save=store.saveOp.bind(store);
+ store.saveOp=async op=>{
+  if(op.tool==='project_search'&&op.status==='unsupported')throw Error('test terminal publication failure');
+  await save(op);
+ };
+ const result=await f.call('project_search',{...f.target,query:'Logic'});
+ assert.equal(result.status,'unknown');
+ assert.equal(result.error.code,'PERSISTENCE_ERROR');
+ assert.equal((await store.operation(result.operationId)).status,'running');
+ assert.equal(f.service.shutdownCompleted.has(result.operationId),false);
+ await closedFixture(f);
+ const x=retainedLifecycle(f);await x.life.request('stdin-end');
+ assert.equal(x.errors[0]?.code,'SHUTDOWN_OPERATION_UNCONFIRMED');
+ assert.equal(x.counts.release,0);
+});
 test('retained shutdown: autosaved file and published save-chain remain unchanged',async t=>{
  const f=await fixture(t),changed=await f.change(await f.read(),'shutdown-save');assert.equal(changed.status,'succeeded');
  const op=await f.service.store.operation(changed.operationId),raw=await fs.readFile(f.service.store.file('operations/'+op.operationId+'.json'));
@@ -1064,6 +1166,49 @@ async function initializerFixture(t,gvl=false){
   expectedHash:read.data.contentHash,expectedResidentVersion:read.data.residentVersion,expectedSnapshot:read.data.snapshot,expectedDiskHash:read.data.diskHash,...extra});
  return f;
 }
+for(const gvl of [false,true])test('resident set-type saves a single two-token edit '+(gvl?'GVL':'POU'),async t=>{
+ const f=await initializerFixture(t,gvl),node=f.n.state.nodes[OBJ];
+ const middle=' (* 类型 😀 *)\r\n :=\r ';
+ node.declaration=node.declaration.replace('Count : DINT := 7','Count : dint'+middle+'7');
+ let r=await f.read();
+ for(const [oldType,oldValue,type,value] of [['DINT','7','TIME','T#4s'],['TIME','T#4s','BOOL','FALSE'],['BOOL','FALSE','DINT','-1']]){
+  const args={action:'set-type',expectedOldType:oldType,expectedOldInitializer:oldValue,type};
+  const id=randomUUID(),before=r,from=(oldValue==='7'?'dint':oldType)+middle+oldValue;
+  const expected=before.data.declaration.replace(from,type+middle+value);
+  assert.notEqual(expected,before.data.declaration);
+  const edit=await f.set(before,id,'Count',value,args);
+  assert.equal(edit.status,'succeeded',JSON.stringify(edit));assert.equal(edit.data.saveCalls,1);
+  assert.equal((await f.set(before,id,'Count',value,args)).operationId,edit.operationId);
+  r=await f.read();assert.equal(r.data.declaration,expected);assert.equal(r.data.implementation,before.data.implementation);
+  assert.equal(r.data.diskHash,digest(await fs.readFile(f.file)));
+ }
+ const noOp=await f.set(r,randomUUID(),'Count','-1',{action:'set-type',expectedOldType:'DINT',expectedOldInitializer:'-1',type:'DINT'});
+ assert.equal(noOp.data.noOp,true);assert.equal(f.n.writes,3);assert.equal(f.n.saves,3);assert.equal(f.n.builds,0);
+});
+
+test('resident set-type rejects stale old values and file versions before native dispatch',async t=>{
+ const f=await initializerFixture(t),r=await f.read(),count=f.n.requests.length;
+ const args={action:'set-type',expectedOldType:'DINT',expectedOldInitializer:'7',type:'TIME'};
+ for(const changes of [{expectedOldType:'BOOL'},{expectedOldInitializer:'8'},
+   {expectedResidentVersion:'a'.repeat(64)},{expectedHash:'a'.repeat(64)},{expectedSnapshot:'a'.repeat(64)},{expectedDiskHash:'a'.repeat(64)}]){
+  assert.equal((await f.set(r,randomUUID(),'Count','T#1s',{...args,...changes})).status,'conflict');
+ }
+ assert.equal((await f.set(r,randomUUID(),'Count','T#60001ms',args)).status,'conflict');
+ await fs.appendFile(f.file,'external');
+ assert.equal((await f.set(r,randomUUID(),'Count','T#8s',args)).status,'conflict');
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.saves,0);
+});
+
+for(const fault of ['after-embedded','save-read-mismatch'])test('resident set-type preserves an uncertain edit '+fault,async t=>{
+ const f=await initializerFixture(t,true),r=await f.read(),id=randomUUID();
+ const args={action:'set-type',type:'TIME',expectedOldType:'DINT',expectedOldInitializer:'7'};
+ f.n.fault=fault;
+ const result=await f.set(r,id,'Count','T#1s',args);assert.equal(result.status,'unknown',JSON.stringify(result));
+ assert.equal((await f.set(r,id,'Count','T#1s',args)).operationId,result.operationId);
+ assert.notEqual((await f.set(r,randomUUID(),'Count','T#1s',args)).status,'succeeded');
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='after-embedded'?0:1);
+});
+
 for(const gvl of [false,true])test('resident initializer exact raw scalar edits, no-op, duplicate, explicit build '+(gvl?'GVL':'POU'),async t=>{
  const f=await initializerFixture(t,gvl);let read=await f.read();const originalImpl=read.data.implementation;
  assert.equal(read.data.objectType,gvl?'gvl':'st_pou');

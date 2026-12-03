@@ -193,10 +193,14 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
 export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit,directChildNames?:string[]){
   const kind=obj.objectType;
   if(kind!=='st_pou'&&kind!=='function_block'&&kind!=='gvl')throw Error('Ordinary root ST POU or GVL required');
-  if(!['add','set-initializer','add-initializer'].includes(edit.action)||!edit.expectedResidentVersion)throw Error('Current resident scalar edit required');
+  if(!['add','set-initializer','add-initializer','set-type'].includes(edit.action)||!edit.expectedResidentVersion)throw Error('Current resident scalar edit required');
   const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit,directChildNames);
-  let start=0;
-  for(let i=0;i<plan.range.startOffset;i++)start+=raw.startsWith('\r\n',start)?2:1;
+  function rawOffset(normalizedOffset:number){
+    let pos=0;
+    for(let i=0;i<normalizedOffset;i++)pos+=raw.startsWith('\r\n',pos)?2:1;
+    return pos;
+  }
+  const start=rawOffset(plan.range.startOffset);
   let after=plan.after;
   if(edit.action==='add'){
     // The batch planner inserts a single LF-terminated declaration before END_VAR.
@@ -206,8 +210,15 @@ export function planResidentInitializer(obj:{objectType:string;path:string[];dec
     after=after.slice(0,-1)+newline;
   }else if(edit.action==='add-initializer'?raw[start]!==';':raw.slice(start,start+plan.before.length)!==plan.before)
     throw Error('Native initializer range differs');
-  const declaration=raw.slice(0,start)+after+raw.slice(start+plan.before.length);
-  return {patch:{start,before:plan.before,after,declarationHash:digest(declaration)},declaration};
+  const typeSpan=plan.typeRange?{typeStart:rawOffset(plan.typeRange.startOffset)}:undefined;
+  let prefix=raw.slice(0,start);
+  if(typeSpan){
+    const {typeStart}=typeSpan,typeEnd=typeStart+plan.beforeType.length;
+    if(typeEnd>start||raw.slice(typeStart,typeEnd)!==plan.beforeType)throw Error('Native variable type range differs');
+    prefix=raw.slice(0,typeStart)+plan.afterType+raw.slice(typeEnd,start);
+  }
+  const declaration=prefix+after+raw.slice(start+plan.before.length);
+  return {patch:{...typeSpan,start,before:plan.before,after,declarationHash:digest(declaration)},declaration};
 }
 
 // A member-table row is a locator, never a type assertion or a write offset.

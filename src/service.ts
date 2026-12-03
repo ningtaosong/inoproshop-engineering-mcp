@@ -47,11 +47,14 @@ const S5B_PROMPT_STAGES:Record<string,readonly ('initial-open'|'reopen')[]> = {
   project_build:['initial-open'], project_save:['initial-open','reopen']
 };
 
-const residentVariableCommands=new Map([['add-struct-field','add_struct_field'],['add','set_initializer'],['set-initializer','set_initializer'],['add-initializer','set_initializer']]);
+const residentVariableCommands=new Map([['add-struct-field','add_struct_field'],['add','set_initializer'],['set-initializer','set_initializer'],['add-initializer','set_initializer'],['set-type','set_initializer']]);
 
 type StatusImage={registry:Registry;operations:Operation[];isolation:Awaited<ReturnType<typeof isolationState>>};
 class StatusObservationChanged extends DomainError {
   constructor(readonly current:StatusImage){super('conflict','STATUS_EVIDENCE_CHANGED','登记、操作或隔离证据发生未确认变化。停止本轮后续写入并报告冲突');}
+}
+class ResidentRejectedBeforeDispatch extends DomainError {
+  constructor(){super('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具或动作尚未迁移到常驻模式；不切换或回落旧路径');}
 }
 
 export class EngineeringService {
@@ -66,7 +69,7 @@ export class EngineeringService {
   // Short-lived evidence for session_status only. Only this service's own
   // published operation rows can explain a change across the two observations.
   private statusProgress?:{id:string;rows:string[];completion?:{operation:string;beforeRegistry:string;afterRegistry:string}};
-  private shutdownCompleted=new Map<string,{operation:string;image:string}>();
+  private shutdownCompleted=new Map<string,{operation:string;image:string}|{operation:string;rejectedBeforeDispatch:true}>();
   private shutdownFailure?:Error;
   private shutdownLast?:{registry:string;file:string;disk:string};
   constructor(readonly config: Config, readonly adapter: Adapter,private readonly pendingOptions:{probe?:ProcessProbe}={}) { this.store=new Store(config.dataDir); }
@@ -118,8 +121,14 @@ export class EngineeringService {
     const operations=[];
     for(const id of this.ownedOperations){
       const expected=this.shutdownCompleted.get(id),op=await this.store.operation(id);
-      if(!expected||!op?.resident||op.status!=='succeeded'||canonical(op)!==expected.operation||!op.bridge||
-         await shutdownImage(op.bridge.directory)!==expected.image)throw refuse();
+      if(!expected||!op||canonical(op)!==expected.operation)throw refuse();
+      if('rejectedBeforeDispatch' in expected){
+        const ipc=await fs.lstat(this.store.file('ipc/'+id)).catch((e:NodeJS.ErrnoException)=>{if(e.code==='ENOENT')return undefined;throw e;});
+        if(ipc||op.bridge!==undefined||op.resident!==undefined||op.status!=='unsupported'||op.response?.error?.code!=='RESIDENT_TOOL_NOT_ADAPTED')throw refuse();
+        operations.push({operationId:id,operationHash:digest(expected.operation),rejectedBeforeDispatch:true});
+        continue;
+      }
+      if(!op.resident||op.status!=='succeeded'||!op.bridge||await shutdownImage(op.bridge.directory)!==expected.image)throw refuse();
       operations.push({operationId:id,operationHash:digest(expected.operation),evidenceHash:digest(expected.image)});
     }
     const leases=await this.store.retainedLeaseEvidence();
@@ -387,15 +396,17 @@ export class EngineeringService {
     this.ownedOperations.add(op.operationId);this.runningOperations.add(op.operationId);
     const execution=this.queue.then(async()=> {
       let result:Reply;
+      let rejectedBeforeDispatch=false;
       try {
         if(this.persistencePoison) throw new DomainError('failed','NOT_DISPATCHED','前一结果持久化失败，本排队操作未派发');
         await this.guardPending(tool,args,op.operationId,op.project);
         result=await this.execute(op);
       } catch(e:any) {
+        rejectedBeforeDispatch=e instanceof ResidentRejectedBeforeDispatch;
         result={...reply(e instanceof DomainError?e.status:(op.bridge?'unknown':'failed'),e.message || String(e)),error:{code:e.code || 'EXECUTION_ERROR',message:e.message || String(e)}};
       }
       // 提交失败不可改写为一次“执行失败”；保留原桥接结果，重启后只核对原操作。
-      await this.finish(op,result);
+      await this.finish(op,result,rejectedBeforeDispatch);
       return op.response!;
     }).catch((e:any)=> {
       this.persistencePoison=e.message || String(e);
@@ -448,7 +459,7 @@ export class EngineeringService {
         await onStart(pid);
       });
   }
-  private async finish(op:Operation,result:Reply) {
+  private async finish(op:Operation,result:Reply,rejectedBeforeDispatch=false) {
     const isolated=await this.isolatedObservation(op);
     if(isolated){op.response=isolated;return;}
     const response={...result,operationId:op.operationId,requestId:op.requestId};
@@ -544,7 +555,9 @@ export class EngineeringService {
     if(op.tool==='project_create'&&op.creation&&!['succeeded','unknown'].includes(result.status)&&
       !(await this.store.registry()).projects.some(s=>pathKey(s.workingPath)===pathKey(op.creation!.projectPath)))
       await this.store.releaseSource(op.creation.projectPath);
-    if(op.resident&&op.status==='succeeded'&&this.ownedOperations.has(op.operationId)&&op.bridge){
+    if(rejectedBeforeDispatch){
+      this.shutdownCompleted.set(op.operationId,{operation:canonical(op),rejectedBeforeDispatch:true});
+    }else if(op.resident&&op.status==='succeeded'&&this.ownedOperations.has(op.operationId)&&op.bridge){
       // This cache is only an EOF optimization. Business verification and the
       // original result have already committed; cache failure must not alter
       // that result, poison admission, or repeat a native action/save.
@@ -1023,7 +1036,7 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具或动作尚未迁移到常驻模式；不切换或回落旧路径');
+    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);

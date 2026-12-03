@@ -1,5 +1,40 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {checkBeforeShutdown,checkSelectedApplication,AcceptanceFinish} from '../scripts/lib/resident-acceptance-finish.mjs';
+import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
+import {checkBeforeShutdown,checkSelectedApplication,AcceptanceFinish,waitForFinishCommand} from '../scripts/lib/resident-acceptance-finish.mjs';
+test('finish proof failure leaves only a fresh explicit command eligible, and EOF cannot repeat',async t=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'resident-finish-'));
+ t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const send=(name,review)=>fs.writeFile(path.join(dir,name),JSON.stringify({review}),{flag:'wx'});
+ await send('finish.json',1);
+ const reviews=[],errors=[];let eof=0;
+ await waitForFinishCommand(dir,async(command,markEOF)=>{
+  reviews.push(command.review);
+  if(command.review===1)throw Error('original proof failed');
+  markEOF();eof++;throw Error('exit observation failed');
+ },async({name,nextControl,dispatched,error})=>{
+  errors.push(error.message);
+  if(dispatched){assert.equal(nextControl,null);return;}
+  assert.equal(name,'finish.json');assert.equal(eof,0);assert.match(nextControl,/^finish-[0-9a-f-]{36}\.json$/);
+  await send(nextControl,2);
+ });
+ assert.deepEqual(reviews,[1,2]);assert.equal(eof,1);assert.deepEqual(errors,['original proof failed','exit observation failed']);
+});
+test('first inspect may select the unique registered Application when the original open had none',()=>{
+ const applicationId='10000000-0000-4000-8000-000000000001',applications=[{applicationId,path:['Application']}];
+ const session={projectId:'p',sessionId:'s',applicationId,applications};
+ const request={command:'inspect',sequence:1,args:{}},result={data:{applicationId,applications}};
+ const op={tool:'project_open',args:{},project:{projectId:'p',sessionId:'s'},response:{data:{session:structuredClone(session)}}};
+ const check=(q=request,r=result,o=op)=>checkSelectedApplication(q,r,o,applicationId,applications,session);
+ check();
+ assert.equal(Object.hasOwn(op.project,'applicationId'),false);
+ assert.equal(Object.hasOwn(request.args,'applicationId'),false);
+ for(const q of [{...request,sequence:2},{...request,command:'read'},{...request,args:{applicationId}},{...request,args:{applicationId:null}}])assert.throws(()=>check(q));
+ for(const wrong of [{tool:'object_read'},{args:{applicationId}},{project:{...op.project,applicationId:null}},{response:{}}])assert.throws(()=>check(request,result,{...op,...wrong}));
+ for(const wrong of [{projectId:'other'},{sessionId:'other'},{applicationId:'other'},{applications:[]}]){
+  assert.throws(()=>check(request,result,{...op,response:{data:{session:{...session,...wrong}}}}));
+ }
+ for(const candidates of [[],[...applications,...applications],[{applicationId,path:[]}],[{applicationId,path:['Other']}]])assert.throws(()=>check(request,{data:{applicationId,applications:candidates}}));
+});
 const proof=()=>({authorization:'explicit',projectCloseDecision:'discard old test only',activeOperations:0,currentDiskHash:'a'.repeat(64),expectedDiskHash:'a'.repeat(64),currentFileId:'1:2',expectedFileId:'1:2',launchId:'launch',ideIdentity:{pid:1,startId:'123'},serviceIdentity:{pid:2,startId:'456'},ideObservation:{state:'exited'},serviceObservation:{state:'running',identity:{pid:2,startId:'456'}},nativeExit:{launchId:'launch',pid:1,processIdentity:{pid:1,startId:'123'},code:0,signal:null,at:'2026-11-26T12:05:50Z',lastSequence:2},requestCoverageComplete:true,sequences:[1,2],receiverFailure:null,stopRecord:null});
 test('pre-shutdown accepts alive owning service after bound normal IDE exit',()=>assert.equal(checkBeforeShutdown(proof()).serviceObservation.state,'running'));
 for(const [name,change] of [

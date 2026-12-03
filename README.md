@@ -4,9 +4,11 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.47.0 候选版，共 38 项工具。常驻工程支持新增带初值的普通变量，也可修改或补写已有变量的显式初值。下方安装步骤对应已发布的 v0.43.5。
+main 当前为 0.48.0 候选版，共 38 项工具。常驻工程支持新增带初值的普通变量，也可修改或补写已有变量的显式初值。下方安装步骤对应已发布的 v0.43.5。
 
-这三种常驻编辑也支持根级普通 ST 功能块已有的输入、输出区，目标功能块须无子对象。[变量编辑说明](docs/variable-edit.md) · [0.47.0 两端验收](docs/resident-fb-interface-0470.md#真实工程结果)
+对于根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL，已有显式初值的 BOOL、DINT、TIME 单变量还可同时修改类型与初值。[类型同步修改验收](docs/resident-variable-set-type-0480.md)
+
+变量新增、替换初值和补写初值也支持根级普通 ST 功能块已有的输入、输出区，目标功能块须无子对象。[变量编辑说明](docs/variable-edit.md) · [0.47.0 两端验收](docs/resident-fb-interface-0470.md#真实工程结果)
 
 [快速开始](#快速开始) · [自然语言示例](#直接用自然语言操作) · [38 项工具列表](#工具列表)
 
