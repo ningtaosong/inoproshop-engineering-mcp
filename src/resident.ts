@@ -11,7 +11,7 @@ import type {BridgeRequest,Config} from './adapter.js';
 import {verifyResidentBuild} from './resident-build.js';
 import {residentDisk} from './resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization,verifyWrittenState,verifyAutomaticSave} from './resident-save.js';
-import {planResidentInitializer,planMemberInitializerEdit,rawDeclarationOffset} from './variable-edit.js';
+import {isMemberInitializerAction,planResidentInitializer,planMemberInitializerEdit,rawDeclarationOffset} from './variable-edit.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
@@ -52,7 +52,7 @@ export function residentObject(state:any,oid:string,aid:string){
 }
 // Bind the two current native objects before using a source offset from the member planner.
 export function residentInitializerPlan(state:any,obj:ReturnType<typeof residentObject>,a:any){
- if(a.action!=='set-member-initializer')return planResidentInitializer(obj,a,[]);
+ if(!isMemberInitializerAction(a.action))return planResidentInitializer(obj,a,[]);
  const dut=residentObject(state,a.typeObjectId,a.applicationId),name=dut.path.at(-1);
  if(obj.objectType!=='gvl'||dut.objectType!=='structure'||dut.contentHash!==a.expectedTypeHash||
     !equal(dut.path.slice(0,-1),state.nodes[a.applicationId].path)||
@@ -60,7 +60,8 @@ export function residentInitializerPlan(state:any,obj:ReturnType<typeof resident
   throw Error('Current unique Application root GVL and STRUCT type binding required');
  const plan=planMemberInitializerEdit(obj.declaration,dut.declaration,obj.path.at(-1),name,a);
  const start=rawDeclarationOffset(obj.declaration,plan.range.startOffset),end=start+plan.before.length;
- if(obj.declaration.slice(start,end)!==plan.before)throw Error('Native member literal range differs');
+ if(a.action==='add-member-initializer' ? obj.declaration[start]!==')' : obj.declaration.slice(start,end)!==plan.before)
+  throw Error('Native member edit boundary differs');
  const declaration=obj.declaration.slice(0,start)+plan.after+obj.declaration.slice(end);
  return {declaration,patch:{start,before:plan.before,after:plan.after,declarationHash:digest(declaration)}};
 }

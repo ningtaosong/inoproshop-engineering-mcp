@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {singleIdentifier} from './st-lex.js';
 
 export const CONTRACT = '1.0.0';
-export const VERSION = '0.49.0';
+export const VERSION = '0.50.0';
 // Creation whitelist only. Read metadata below deliberately retains string return types.
 export const FUNCTION_RETURN_TYPES = ['DINT','BOOL','INT','REAL','TIME'] as const;
 export const stateSchema = z.enum(['running','succeeded','failed','conflict','unsupported','unknown']);
@@ -177,7 +177,7 @@ export const schemas = {
     expectedOldInitializer:z.string().max(80).optional(),expectedOldType:z.enum(['BOOL','DINT','TIME']).optional(),
     memberName:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/).optional(),
     typeObjectId:uuid.optional(),expectedTypeHash:hash.optional()}).strict()
-    .refine(a=>a.action==='add-struct-field'?a.initializer===undefined&&a.expectedResidentVersion!==undefined:a.initializer!==undefined&&(a.expectedResidentVersion===undefined||['add','set-initializer','add-initializer','set-type','set-member-initializer'].includes(a.action)),'此动作不支持常驻变量修改')
+    .refine(a=>a.action==='add-struct-field'?a.initializer===undefined&&a.expectedResidentVersion!==undefined:a.initializer!==undefined,'新增结构字段需要常驻版本且不传初值；其他变量编辑必须指定初值')
     .refine(a=>a.action==='add-struct-field'?a.type!==undefined&&[a.section,a.expectedOldInitializer,a.expectedOldType,a.memberName,a.typeObjectId,a.expectedTypeHash].every(x=>x===undefined):
       a.action==='add'?a.type!==undefined&&a.expectedOldInitializer===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined:
       a.action==='set-initializer'?a.type===undefined&&a.expectedOldType===undefined&&a.memberName===undefined&&a.typeObjectId===undefined&&a.expectedTypeHash===undefined&&(!a.section||a.expectedOldInitializer!==undefined):

@@ -1,6 +1,6 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
-0.49.0 候选版将 `set-member-initializer` 扩展到常驻根 GVL。在同一 Application 内分别读回 GVL 和根 STRUCT DUT，结合最新工程、磁盘、常驻版本以及 typeObjectId、expectedTypeHash、expectedOldInitializer，替换已有具名聚合中的一个显式字面值。当前常驻对象读取要求 DUT 全部字段均为可完整解析的普通 BOOL、DINT 或 TIME；类型同名、缺少成员或版本变化时停止。实际修改读回后自动保存一次并保持打开，同值不保存。补写缺失成员仍走原 batch 流程。
+0.49.0 候选版将 `set-member-initializer` 扩展到常驻根 GVL。在同一 Application 内分别读回 GVL 和根 STRUCT DUT，结合最新工程、磁盘、常驻版本以及 typeObjectId、expectedTypeHash、expectedOldInitializer，替换已有具名聚合中的一个显式字面值。当前常驻对象读取要求 DUT 全部字段均为可完整解析的普通 BOOL、DINT 或 TIME；类型同名、缺少成员或版本变化时停止。实际修改读回后自动保存一次并保持打开，同值不保存。0.50.0 候选版复用相同的双对象版本检查，支持用 `add-member-initializer` 在完整非空具名聚合的闭括号前补一个直接成员。此动作不传旧值，已显式赋值的成员即使值相同也拒绝。
 
 0.49.0 实测覆盖同一具名聚合中的 BOOL、DINT 和 TIME 成员。每次只替换指定成员的字面量，结构体声明和其他变量保留。[两端工程验收与收尾](resident-set-member-initializer-0490.md)
 

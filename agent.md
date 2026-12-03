@@ -6,7 +6,7 @@
 
 按用户 2026-12-03 的持续执行授权，既定离线路线的常规开发、独立复核、正常合并和本地固定入口更新可按序推进。遇到实质阻断、需要扩展范围或可能舍弃用户手改、来源不明的未保存内容时，集中说明具体影响，由用户决定。常驻普通 ST 功能块已有输入、输出区的标量新增和初值编辑已合入 0.47.0 候选版并完成[直接 MCP 与 DSH CLI 工程验收](docs/resident-fb-interface-0470.md#真实工程结果)。
 
-main 已合入 0.49.0 候选版，并通过常驻根 GVL 的 `set-member-initializer` 验收。直接 MCP 连续替换三个已有成员值，DSH CLI 单任务替换一个，均逐次保存并读回。补写缺失成员值按后续独立子项验收。[范围与两端实测](docs/resident-set-member-initializer-0490.md) 日常 DSH 已使用 0.49.0 固定入口。无工程 CLI 会话收到完整 38 项工具清单，唯一一次版本查询返回 0.49.0，0.48.0 固定构建可回退。公开下载版本为 v0.43.5。[日常入口与 CLI 接入](docs/resident-set-member-initializer-0490.md#日常入口与-cli-接入)
+main 已合入 0.49.0 候选版，并通过常驻根 GVL 的 `set-member-initializer` 验收。直接 MCP 连续替换三个已有成员值，DSH CLI 单任务替换一个，均逐次保存并读回。0.50.0 功能分支单独迁移 `add-member-initializer`，用于在已有完整非空具名聚合中补写缺失的直接成员初值。[范围与两端实测](docs/resident-set-member-initializer-0490.md) 日常 DSH 已使用 0.49.0 固定入口。无工程 CLI 会话收到完整 38 项工具清单，唯一一次版本查询返回 0.49.0，0.48.0 固定构建可回退。公开下载版本为 v0.43.5。[日常入口与 CLI 接入](docs/resident-set-member-initializer-0490.md#日常入口与-cli-接入)
 
 上一版 0.48.0 合入时保留了 38 项工具。直接 MCP 与 DSH CLI 已在常驻根 PROGRAM 的普通 VAR 和根 GVL 的 VAR_GLOBAL 完成类型与显式初值同步修改验收，并通过派发前拒绝后的只读退出复验。接口区改类型、聚合成员编辑继续按后续范围单独验证。[工程、保存、编译和退出记录](docs/resident-variable-set-type-0480.md) 当时的日常 DSH 入口切换至 0.48.0，已通过一次无工程 CLI 版本查询；0.47.0 固定构建可回退。公开下载版本仍为 v0.43.5。[日常入口与 CLI 接入](docs/resident-variable-set-type-0480.md#日常入口与-cli-接入)
 
