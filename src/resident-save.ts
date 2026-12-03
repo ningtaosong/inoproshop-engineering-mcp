@@ -27,7 +27,7 @@ export async function verifyWrittenState(request:any,directory:string) {
  }else if(request.command==='set_initializer'){
   const plan=planResidentInitializer(object,a);
   if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
-  action='set-initializer';expected.nodes[a.objectId].declaration=plan.declaration;
+  action=a.action;expected.nodes[a.objectId].declaration=plan.declaration;
  }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
   action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
  }else throw Error('Unsupported resident write');

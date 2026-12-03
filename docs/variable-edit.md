@@ -1,5 +1,7 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
+0.45.0 候选版将 `add-initializer` 接入常驻工程。它只在 Application 根的无子对象普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL 内，为已有、唯一且没有显式初值的 BOOL、DINT、TIME 单变量补值。服务依据当前完整声明在分号前插入初始化片段，保留原文及实现。已有初值时，即使请求值相同也会拒绝。首次成功自动保存一次，随后用同一 requestId 查询可取得原结果。工程保持打开，编译须明确请求。[候选验证与真实工程结果](resident-add-initializer-0450.md#真实工程结果)
+
 main 的 0.44.0 候选版扩展了驻留工程的 `set-initializer`。在本服务打开的工程中，可修改 Application 根下无子对象的普通 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 的 VAR，或根 GVL 的 VAR_GLOBAL。变量须为唯一单变量声明，已有 BOOL、DINT 或 TIME 显式字面初值。示例：“把 GVL_Edit.Delay 的源码初值从 T#5s 改为 T#8s，保持打开。”
 
 Agent 从 `object_read` 取得对象、声明、内存、工程及磁盘版本。服务用登记的完整快照定位初值，IDE 在当前句柄重新核对版本与原文。两端按原始换行及 UTF-16 位置核对，只替换这一个字面量。读回通过后自动保存当前工程全部未保存内容；同值不保存，重复请求返回原结果，编译须明确请求。写前遇到歧义、修饰声明、缺初值或版本变化即拒绝。写后无法确认时冻结并保留现场。接口区、数组及聚合成员沿用原范围。直接 MCP 与一次 DSH CLI 任务已验证根 PROGRAM 和根 GVL 的保存、读回及同句柄编译；公开安装包仍为 v0.43.5。[验收记录](resident-initializer-0440.md#整合候选的真实验收)

@@ -602,16 +602,22 @@ class ResidentSession(object):
                     if args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk:raise Rejection('Structure project or disk version changed')
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
-                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or args.get('action')!='set-initializer'
+                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or args.get('action') not in ('set-initializer','add-initializer')
                         or any(k in args for k in ('section','type','expectedOldType','memberName','typeObjectId','expectedTypeHash'))
                         or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
                         raise Rejection('Initializer target or version differs')
                     patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
                     raw=obj['declaration'].encode('utf-16-le')
-                    if (type(start) not in int_types or start<0 or not old or new!=args['initializer']
-                        or args.get('expectedOldInitializer',old)!=old or raw[start*2:(start+len(old))*2]!=old.encode('utf-16-le')):
+                    if type(start) not in int_types or start<0:
                         raise Rejection('Native initializer span differs from plan')
-                    planned=(raw[:start*2]+new.encode('utf-16-le')+raw[(start+len(old))*2:]).decode('utf-16-le')
+                    offset=start*2
+                    if args['action']=='add-initializer':
+                        if old!='' or 'expectedOldInitializer' in args or new!=' := '+args['initializer'] or raw[offset:offset+2]!=b';\x00':
+                            raise Rejection('Native initializer insertion must precede the declaration semicolon')
+                    elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old
+                          or raw[offset:offset+len(old)*2]!=old.encode('utf-16-le')):
+                        raise Rejection('Native initializer span differs from plan')
+                    planned=(raw[:offset]+new.encode('utf-16-le')+raw[offset+len(old)*2:]).decode('utf-16-le')
                     if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
                         raise Rejection('Native initializer result differs from the authorized declaration')
                 elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
@@ -626,7 +632,7 @@ class ResidentSession(object):
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action={'add_struct_field':'add-struct-field','set_initializer':'set-initializer','change':'replace-implementation'}[command]
+                    action=args['action'] if command=='set_initializer' else {'add_struct_field':'add-struct-field','change':'replace-implementation'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     else:expected['nodes'][args['objectId']]['implementation']=args['implementation']
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)

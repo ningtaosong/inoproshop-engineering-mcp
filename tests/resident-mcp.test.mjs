@@ -45,7 +45,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false}={}
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':patch?'set-initializer':'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
        if(patch){const raw=before.nodes[OBJ].declaration;n.state.nodes[OBJ].declaration=raw.slice(0,patch.start)+patch.after+raw.slice(patch.start+patch.before.length);}
        else if(struct)n.state.nodes[OBJ].declaration=applyStructInsertion(before.nodes[OBJ].declaration,plan.declaration,{...plan.range,text:plan.after});else n.state.nodes[OBJ].implementation=req.args.implementation;
        if(n.fault==='struct-extra')n.state.nodes[OBJ].declaration=n.state.nodes[OBJ].declaration.replace('7','8');n.writes++;if(n.fault==='after-embedded')n.state.nodes[OBJ].embeddedObjectTypes=[ST];const after=structuredClone(n.state),actual=deps(after);
@@ -902,6 +902,40 @@ test('resident exit after completed response does not rewrite previous success',
 });
 
 const scalarCases=[['Active','BOOL','FALSE','TRUE'],['Count','DINT','7','-2147483648'],['Delay','TIME','T#3s','T#60000ms']];
+for(const gvl of [false,true])test('resident add-initializer inserts once at the original semicolon '+(gvl?'GVL':'POU'),async t=>{
+ const f=await initializerFixture(t,gvl),node=f.n.state.nodes[OBJ];
+ for(const [name,type,old] of scalarCases)node.declaration=node.declaration.replace(name+' : '+type+' := '+old,name+' : '+type+' (* 中文 😀 ; *)\r\n ');
+ const extra={action:'add-initializer'};
+ for(const [name,type,,value] of scalarCases){
+  const before=await f.read(),id=randomUUID(),r=await f.set(before,id,name,value,extra);
+  assert.equal(r.status,'succeeded',JSON.stringify(r));assert.equal(r.data.saveCalls,1);assert.equal(r.data.compileCalls,0);
+  const text=type+' (* 中文 😀 ; *)\r\n ';
+  assert.equal(r.data.declaration,before.data.declaration.replace(text+';',text+' := '+value+';'));
+  assert.equal(r.data.implementation,before.data.implementation);assert.equal(r.data.diskHash,digest(await fs.readFile(f.file)));
+  assert.equal((await f.set(before,id,name,value,extra)).operationId,r.operationId);
+  const current=await f.read(),count=f.n.requests.length;
+  assert.equal((await f.set(current,randomUUID(),name,value,extra)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ assert.equal(f.n.writes,3);assert.equal(f.n.saves,3);assert.equal(f.n.builds,0);assert.equal(f.n.launches,1);
+});
+test('resident add-initializer rejects incomplete declarations and stale versions before dispatch',async t=>{
+ const f=await initializerFixture(t),node=f.n.state.nodes[OBJ],add={action:'add-initializer'};
+ for(const body of ['VAR x : DINT; X : BOOL; END_VAR','VAR x, y : DINT; END_VAR','VAR RETAIN x : DINT; END_VAR','VAR x : DINT; END_VAR VAR END_VAR','VAR x : DINT END_VAR','VAR x : MyDint; END_VAR','VAR x : ARRAY[0..1] OF DINT; END_VAR','VAR_INPUT x : DINT; END_VAR']){
+  node.declaration='PROGRAM Logic\n'+body;const r=await f.read(),count=f.n.requests.length;
+  assert.equal((await f.set(r,randomUUID(),'x','8',add)).status,'conflict');assert.equal(f.n.requests.length,count);
+ }
+ node.declaration='PROGRAM Logic\nVAR x : DINT; END_VAR';const r=await f.read(),count=f.n.requests.length;
+ for(const key of ['expectedResidentVersion','expectedSnapshot','expectedHash','expectedDiskHash'])assert.equal((await f.set(r,randomUUID(),'x','8',{...add,[key]:'c'.repeat(64)})).status,'conflict');
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+for(const fault of ['struct-extra','save-read-mismatch','save-receipt-missing'])test('resident add-initializer preserves uncertain write or save '+fault,async t=>{
+ const f=await initializerFixture(t,true),node=f.n.state.nodes[OBJ];node.declaration=node.declaration.replace('Delay : TIME := T#3s','Delay : TIME');
+ const r=await f.read(),id=randomUUID(),extra={action:'add-initializer'};f.n.fault=fault;
+ const result=await f.set(r,id,'Delay','T#8s',extra);assert.equal(result.status,'unknown',JSON.stringify(result));
+ assert.equal((await f.set(r,id,'Delay','T#8s',extra)).operationId,result.operationId);assert.notEqual((await f.set(r,'next','Delay','T#8s',extra)).status,'succeeded');
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='struct-extra'?0:1);
+});
 async function initializerFixture(t,gvl=false){
  const f=await fixture(t),node=f.n.state.nodes[OBJ];
  const decl=scalarCases.map(([name,type,old])=>'  '+name+' : '+type+' := '+old+';').join('\r\n');

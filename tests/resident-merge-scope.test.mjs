@@ -16,6 +16,11 @@ for(const [header,objectType] of [['FUNCTION Sum : DINT','st_pou'],['FUNCTION_BL
   assert.equal(planResidentInitializer(obj,edit).declaration,declaration.replace(':= 7',':= 8'));
   assert.throws(()=>planResidentInitializer({...obj,declaration:declaration.replace('Enabled','X')},edit),/ambiguous/);
   assert.throws(()=>planResidentInitializer(obj,{...edit,name:'Enabled',initializer:'FALSE'}),/not unique/);
+  const missing={...obj,declaration:declaration.replace('x : DINT := 7','x : DINT')};
+  const add={...edit,action:'add-initializer'};
+  assert.equal(planResidentInitializer(missing,add).declaration,declaration.replace(':= 7',':= 8'));
+  assert.throws(()=>planResidentInitializer(obj,add),/already exists/);
+  assert.throws(()=>planResidentInitializer(missing,{...add,section:'VAR_INPUT'}));
  });
 
 test('STRUCT extension preserves historical variable_edit projection and all output',async()=>{
@@ -35,7 +40,11 @@ test('resident scalar initializer uses the existing input fields and excludes in
  const id='10000000-0000-4000-8000-000000000001',hash='a'.repeat(64);
  const args={requestId:'set',projectId:id,applicationId:id,objectId:id,expectedHash:hash,expectedSnapshot:hash,expectedDiskHash:hash,action:'set-initializer',name:'Active',initializer:'TRUE',expectedResidentVersion:hash};
  assert.ok(schemas.variable_edit.safeParse(args).success);
- for(const change of [{section:'VAR_INPUT',expectedOldInitializer:'FALSE'},{type:'BOOL'},{action:'add-initializer'},{literalPatch:{start:1}}])
+ const add={...args,action:'add-initializer'};
+ assert.ok(schemas.variable_edit.safeParse(add).success);
+ for(const change of [{section:'VAR_INPUT'},{type:'BOOL'},{expectedOldInitializer:'FALSE'},{literalPatch:{start:1}}])
+  assert.equal(schemas.variable_edit.safeParse({...add,...change}).success,false);
+ for(const change of [{section:'VAR_INPUT',expectedOldInitializer:'FALSE'},{type:'BOOL'},{literalPatch:{start:1}}])
   assert.equal(schemas.variable_edit.safeParse({...args,...change}).success,false);
  const {expectedResidentVersion,...batch}=args;
  assert.ok(schemas.variable_edit.safeParse({...batch,section:'VAR_INPUT',expectedOldInitializer:'FALSE'}).success);

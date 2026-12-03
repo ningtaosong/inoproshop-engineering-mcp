@@ -85,7 +85,7 @@ export function checkedInitializer(type:VariableType,raw:string):string {
 }
 
 export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'function_block',objectName:string,edit:VariableEdit,directChildNames?:string[]){
-  const residentScalar=edit.action==='set-initializer'&&edit.expectedResidentVersion!==undefined;
+  const residentScalar=edit.expectedResidentVersion!==undefined&&(edit.action==='set-initializer'||edit.action==='add-initializer');
   const source=normalize(declaration);
   checkVariableName(edit.name);
   if(edit.section&&(kind!=='function_block'||!['VAR_INPUT','VAR_OUTPUT'].includes(edit.section)))
@@ -193,11 +193,12 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
 export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit){
   const kind=obj.objectType;
   if(kind!=='st_pou'&&kind!=='function_block'&&kind!=='gvl')throw Error('Ordinary root ST POU or GVL required');
-  if(edit.action!=='set-initializer'||!edit.expectedResidentVersion)throw Error('Current resident initializer request required');
+  if((edit.action!=='set-initializer'&&edit.action!=='add-initializer')||!edit.expectedResidentVersion)throw Error('Current resident initializer request required');
   const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit);
   let start=0;
   for(let i=0;i<plan.range.startOffset;i++)start+=raw.startsWith('\r\n',start)?2:1;
-  if(raw.slice(start,start+plan.before.length)!==plan.before)throw Error('Native initializer range differs');
+  if(edit.action==='add-initializer'?raw[start]!==';':raw.slice(start,start+plan.before.length)!==plan.before)
+    throw Error('Native initializer range differs');
   const declaration=raw.slice(0,start)+plan.after+raw.slice(start+plan.before.length);
   return {patch:{start,before:plan.before,after:plan.after,declarationHash:digest(declaration)},declaration};
 }
