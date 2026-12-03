@@ -1,6 +1,6 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
-0.45.0 离线候选将 `add-initializer` 接入常驻工程。它只在 Application 根的无子对象普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL 内，为已有、唯一且没有显式初值的 BOOL、DINT、TIME 单变量补值。服务依据当前完整声明在分号前插入初始化片段，保留原文及实现。已有初值时，即使请求值相同也会拒绝。首次成功自动保存一次，随后用同一 requestId 查询可取得原结果。工程保持打开，编译须明确请求。[候选验证与工程计划](resident-add-initializer-0450.md)
+0.45.0 候选版将 `add-initializer` 接入常驻工程。它只在 Application 根的无子对象普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL 内，为已有、唯一且没有显式初值的 BOOL、DINT、TIME 单变量补值。服务依据当前完整声明在分号前插入初始化片段，保留原文及实现。已有初值时，即使请求值相同也会拒绝。首次成功自动保存一次，随后用同一 requestId 查询可取得原结果。工程保持打开，编译须明确请求。[候选验证与真实工程结果](resident-add-initializer-0450.md#真实工程结果)
 
 main 的 0.44.0 候选版扩展了驻留工程的 `set-initializer`。在本服务打开的工程中，可修改 Application 根下无子对象的普通 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 的 VAR，或根 GVL 的 VAR_GLOBAL。变量须为唯一单变量声明，已有 BOOL、DINT 或 TIME 显式字面初值。示例：“把 GVL_Edit.Delay 的源码初值从 T#5s 改为 T#8s，保持打开。”
 

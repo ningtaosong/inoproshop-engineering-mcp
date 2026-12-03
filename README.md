@@ -169,7 +169,7 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 
 main 的 0.44.0 还支持在常驻工程中修改变量已有的 BOOL、DINT 或 TIME 显式初值。目标须是唯一的单变量声明，位于 Application 根下无子对象的普通 ST 程序、函数或功能块的 VAR，或根全局变量表的普通 VAR_GLOBAL。真实验收覆盖 PROGRAM 和根 GVL；FUNCTION 和 FUNCTION_BLOCK 的局部变量已有离线测试。[范围与验收](docs/resident-initializer-0440.md#整合候选的真实验收)
 
-0.45.0 功能分支另支持给上述作用域内尚无显式初值的变量补值，例如把已有的 `Delay : TIME;` 改为 `Delay : TIME := T#8s;`。本候选待真实工程验收。[变量编辑说明](docs/variable-edit.md)
+0.45.0 功能分支支持给上述作用域内尚无显式初值的变量补值，例如把 `Delay : TIME;` 改为 `Delay : TIME := T#8s;`。直接 MCP 已覆盖根 PROGRAM 和根 GVL 中的三种类型，DSH CLI 模型也已完成一次 TIME 补值、自动保存和编译。[候选版工程验收](docs/resident-add-initializer-0450.md#真实工程结果)
 
 显式以 `resident` 打开后，可以在同一工程中连续列出对象、读源码。v0.43.5 支持两种写入：修改 Application 根节点下普通 ST 程序、函数或功能块的实现区，或给根节点下的普通非空 STRUCT 新增一个无初值的 BOOL、DINT 或 TIME 字段。每次实际修改经读回核对后**自动保存回原路径，并保持工程打开**。这次保存会提交工程当时的全部未保存内容，包括用户此前的手动修改。
 

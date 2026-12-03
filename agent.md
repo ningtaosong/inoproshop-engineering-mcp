@@ -36,7 +36,7 @@ main 的 0.44.0 候选版已整合[常驻工程普通变量显式初值修改](d
 
 ## 当前路线与范围变更规则
 
-0.44.0 的常驻显式初值替换已合入 main。本分支下一项只做常驻 `variable_edit(add-initializer)`：给根普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL 中已有、唯一且尚无显式初值的 BOOL／DINT／TIME 单变量补值。实际修改逐次自动保存并保持打开；先完成离线验证及固定构建，再按独立复核结论安排两份夹具的真实验收。
+0.44.0 的常驻显式初值替换已合入 main。0.45.0 功能分支的 `variable_edit(add-initializer)` 已完成限定工程验收。直接 MCP 在同一常驻句柄内为根 PROGRAM 和根 GVL 的 BOOL、DINT、TIME 各补值一次；一次 DSH CLI 任务在另一工程中给 TIME 补值。每次实际修改均自动保存并读回，两份工程各编译一次并按授权正常关闭。[真实工程结果](docs/resident-add-initializer-0450.md#真实工程结果)
 
 2026-12-02，0.44.0 常驻初值编辑的首次验收因旧服务 PID 已复用而停在派发前。经独立复核，0.43.6 维护入口已登记一次原服务归属，原保存操作仍为 `unknown`，两套无关验收路径通过只读准入。整合候选在两份独立工程中分别完成修改、保存、同句柄编译与最终源码读回。[归属登记](docs/legacy-save-owner.md) · [常驻初值编辑验收](docs/resident-initializer-0440.md#整合候选的真实验收)
 
