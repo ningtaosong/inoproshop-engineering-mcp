@@ -4,7 +4,9 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.46.0 候选版，共 38 项工具。常驻工程支持新增带初值的普通变量，也可修改或补写已有变量的显式初值。下方安装步骤对应已发布的 v0.43.5。
+main 当前为 0.47.0 候选版，共 38 项工具。常驻工程支持新增带初值的普通变量，也可修改或补写已有变量的显式初值。下方安装步骤对应已发布的 v0.43.5。
+
+这三种常驻编辑也支持根级普通 ST 功能块已有的输入、输出区，目标功能块须无子对象。[变量编辑说明](docs/variable-edit.md) · [0.47.0 两端验收](docs/resident-fb-interface-0470.md#真实工程结果)
 
 [快速开始](#快速开始) · [自然语言示例](#直接用自然语言操作) · [38 项工具列表](#工具列表)
 
@@ -207,7 +209,7 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 | 源码与对象 | `code_apply_change` | 按已读版本修改指定对象的源码，驻留模式仅支持根级普通 ST 程序、函数或功能块的实现区。 |
 | 变量 | `variable_inspect` | 从源码定位变量声明、类型、显式初值及具名聚合初始化的直接成员。 |
 | 变量 | `variable_usages` | 查询指定声明在普通 ST 程序简单赋值中的静态用法，结果限于已检查且受支持的源码。 |
-| 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式可为根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。main 的 0.46.0 还支持新增带字面初值的普通变量，或修改、补写已有变量的显式初值。 |
+| 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式可为根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。main 的 0.47.0 支持普通变量新增、初值替换和补写，范围含根级无子对象普通 ST 功能块已有的唯一普通输入、输出区。 |
 | 库 | `library_catalog` | 查询本机已安装的库、版本和厂商。 |
 | 库 | `library_inspect` | 查看工程实际引用的库，分别读取占位符的默认声明、显式覆盖和当前有效解析。 |
 | 库 | `library_reference_add` | 将本机已安装库的指定版本添加为当前 Application 的直接引用。 |

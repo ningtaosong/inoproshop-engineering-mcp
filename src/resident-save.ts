@@ -25,7 +25,7 @@ export async function verifyWrittenState(request:any,directory:string) {
   insertion={...plan.range,text:plan.after};action='add-struct-field';
   expected.nodes[a.objectId].declaration=applyStructInsertion(object.declaration,plan.declaration,insertion);
  }else if(request.command==='set_initializer'){
-  const plan=planResidentInitializer(object,a);
+  const plan=planResidentInitializer(object,a,[]);
   if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(plan.patch,a.literalPatch)||plan.declaration===object.declaration)throw Error('Initializer write plan differs');
   action=a.action;expected.nodes[a.objectId].declaration=plan.declaration;
  }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){

@@ -2,11 +2,13 @@
 
 已发布 **v0.43.5 Windows 限定离线版，38 项工具**。常驻会话支持显式打开、必要的列举与读取、根普通 ST POU 实现区修改，以及[根普通 STRUCT 限定字段新增](resident-struct-field-add.md)。实际修改经读回后自动保存原路径并保持打开；按明确请求编译当前内存。其余工程工具沿用各自 batch 范围。桌面客户端的实际覆盖范围见[双桌面验收](desktop-release-acceptance-0435.md)。0.43.0 固定构建和 DSH 连接的原始归属见[当时的收尾说明](0430-merge-closeout.md)。
 
-main 的 0.46.0 候选版支持在常驻工程中新增带初值的普通 BOOL、DINT、TIME 变量，也支持修改、补写已有变量的显式初值。[普通变量新增](resident-variable-add-0460.md#真实工程结果) · [已有初值修改](resident-initializer-0440.md#整合候选的真实验收) · [缺少初值补写](resident-add-initializer-0450.md#真实工程结果)
+自 0.46.0 候选版起，已支持在常驻工程中新增带初值的普通 BOOL、DINT、TIME 变量，也支持修改、补写已有变量的显式初值。[普通变量新增](resident-variable-add-0460.md#真实工程结果) · [已有初值修改](resident-initializer-0440.md#整合候选的真实验收) · [缺少初值补写](resident-add-initializer-0450.md#真实工程结果)
 
 以下2026-11-25基于main `b664e15e6ceaa83ecb36c313176a68db346c36be` 的工具分类按原时点保留；当前常驻边界以上述说明和[当前连续读改范围](resident-autosave.md)为准。功能入口见[README](../README.md#可以做什么)，使用方式见[简明指南](getting-started.md)，阶段细节见[路线图](../agent.md#2-路线与优先级)。
 
 ## 产品边界
+
+main 的 0.47.0 候选版已验证根级无子对象普通 ST 功能块的输入、输出区变量新增、已有初值替换和缺失初值补写。[变量编辑说明](variable-edit.md) · [直接 MCP 与 DSH CLI 验收](resident-fb-interface-0470.md#真实工程结果)
 
 常驻迁移先做变量连续编辑（普通新增、FB 输入输出、类型与初值同步、聚合成员），随后依次做对象创建与组织、任务配置、库管理。每项先完成所需查询。已合入 main 的 0.46.0 已通过[普通变量新增验收](resident-variable-add-0460.md#真实工程结果)，范围为根普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL，类型限 BOOL、DINT、TIME，要求提供字面初值。更广离线类型和设备参数逐项限定，原生阻断项待新证据，在线能力后置。
 

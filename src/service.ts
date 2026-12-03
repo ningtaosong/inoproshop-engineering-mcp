@@ -1128,7 +1128,8 @@ export class EngineeringService {
         try{
           const obj=residentObject(image.state,a.objectId,a.applicationId);
           if(obj.contentHash!==a.expectedHash)throw Error('Object version differs');
-          literalPatch=planResidentInitializer(obj,a).patch;
+          // residentObject checked the complete snapshot for direct children.
+          literalPatch=planResidentInitializer(obj,a,[]).patch;
         }catch(e:any){throw new DomainError('conflict','INITIALIZER_NOT_EDITABLE',e.message);}
         return this.bridge(op,command,s,{...a,literalPatch});
       }

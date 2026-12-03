@@ -1,8 +1,10 @@
 # 变量级编辑：S4a 与 S4b 限定子阶段
 
-main 的 0.46.0 候选版将 `add` 接入常驻模式。例如已有普通 `VAR` 块，可按用户要求新增 `RetryLimit : DINT := 3;`。先读目标对象，用该次读回的对象、工程、磁盘及常驻版本提交 `name`、`type`、`initializer`，省略 `section`。服务从完整声明核对名称冲突与唯一普通块，在原 `END_VAR` 所在行前插入一行，沿用原行尾格式。每次实际新增经读回后自动保存当前工程的全部未保存内容，工程保持打开。重复请求返回原结果，编译须明确请求。
+main 的 0.47.0 候选版将三种常驻编辑扩展到 Application 根下无子对象的普通 ST FUNCTION_BLOCK。用当前对象读回的版本和显式 `section` 选择已有且唯一的普通 `VAR_INPUT` 或 `VAR_OUTPUT`。限 BOOL、DINT、TIME 单变量。`add` 传新名称、类型和字面初值；`set-initializer` 传当前读出的 `expectedOldInitializer` 和新值；`add-initializer` 只给尚无显式初值的变量补值。同名歧义、目标区缺失或带修饰时停止。实际修改经读回后自动保存全部未保存内容，工程保持打开。[功能块范围与验证](resident-fb-interface-0470.md)
 
-目标限 Application 根下无子对象的普通 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 的 VAR 或根 GVL 的 VAR_GLOBAL。新变量限 BOOL、DINT、TIME 及现有受支持字面量。已有同名、保留字、声明边界不完整、重复或带修饰的目标块均拒绝。FB 接口区、聚合以及类型修改仍沿用各自已有的批处理范围。[0.46.0 验证记录](resident-variable-add-0460.md)
+此前 0.46.0 候选版将 `add` 接入常驻模式。例如已有普通 `VAR` 块，可按用户要求新增 `RetryLimit : DINT := 3;`。先读目标对象，用该次读回的对象、工程、磁盘及常驻版本提交 `name`、`type`、`initializer`，省略 `section`。服务从完整声明核对名称冲突与唯一普通块，在原 `END_VAR` 所在行前插入一行，沿用原行尾格式。每次实际新增经读回后自动保存当前工程的全部未保存内容，工程保持打开。重复请求返回原结果，编译须明确请求。
+
+目标限 Application 根下无子对象的普通 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 的 VAR 或根 GVL 的 VAR_GLOBAL。新变量限 BOOL、DINT、TIME 及现有受支持字面量。已有同名、保留字、声明边界不完整、重复或带修饰的目标块均拒绝。在 0.46.0 中，FB 接口区、聚合以及类型修改沿用各自已有的批处理范围。[0.46.0 验证记录](resident-variable-add-0460.md)
 
 0.45.0 候选版将 `add-initializer` 接入常驻工程。它只在 Application 根的无子对象普通 ST POU 的 VAR 或根 GVL 的 VAR_GLOBAL 内，为已有、唯一且没有显式初值的 BOOL、DINT、TIME 单变量补值。服务依据当前完整声明在分号前插入初始化片段，保留原文及实现。已有初值时，即使请求值相同也会拒绝。首次成功自动保存一次，随后用同一 requestId 查询可取得原结果。工程保持打开，编译须明确请求。[候选验证与真实工程结果](resident-add-initializer-0450.md#真实工程结果)
 
