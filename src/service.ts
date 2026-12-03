@@ -47,7 +47,7 @@ const S5B_PROMPT_STAGES:Record<string,readonly ('initial-open'|'reopen')[]> = {
   project_build:['initial-open'], project_save:['initial-open','reopen']
 };
 
-const residentVariableCommands=new Map([['add-struct-field','add_struct_field'],['set-initializer','set_initializer'],['add-initializer','set_initializer']]);
+const residentVariableCommands=new Map([['add-struct-field','add_struct_field'],['add','set_initializer'],['set-initializer','set_initializer'],['add-initializer','set_initializer']]);
 
 type StatusImage={registry:Registry;operations:Operation[];isolation:Awaited<ReturnType<typeof isolationState>>};
 class StatusObservationChanged extends DomainError {

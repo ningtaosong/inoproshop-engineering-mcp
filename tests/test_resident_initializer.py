@@ -90,6 +90,44 @@ class InitializerCases(unittest.TestCase):
     def test_native_add_pou(self): self.exercise_add(False)
     def test_native_add_gvl(self): self.exercise_add(True)
 
+    def insert_variable(self, name, typ, value, alter=None):
+        r = self.fx.call('read', objectId=f.OBJ)['data']
+        raw = r['declaration']
+        pos = raw.rindex('END_VAR')
+        added = ' ' + name + ' : ' + typ + ' := ' + value + ';\r\n'
+        expected = raw[:pos] + added + raw[pos:]
+        args = dict(action='add', name=name, type=typ, initializer=value, objectId=f.OBJ,
+                    expectedHash=r['contentHash'], expectedResidentVersion=r['residentVersion'],
+                    expectedSnapshot=r['snapshot'], expectedDiskHash=r['diskHash'],
+                    literalPatch=dict(start=len(raw[:pos].encode('utf-16-le'))//2, before='', after=added,
+                                      declarationHash=hashlib.sha256(expected.encode('utf8')).hexdigest()))
+        if alter:
+            alter(args)
+        return self.fx.call('set_initializer', **args), expected
+
+    def test_native_new_scalar_rows(self):
+        for gvl in (False, True):
+            self.configure(gvl)
+            for name, typ, value in [('FreshFlag','BOOL','TRUE'),('FreshCount','DINT','2147483647'),('FreshDelay','TIME','T#8s')]:
+                result, expected = self.insert_variable(name,typ,value)
+                self.assertEqual(result['status'],'succeeded',result)
+                self.assertEqual(self.item.textual_declaration.text,expected)
+                self.assertEqual(result['data']['saveCalls'],1)
+        self.assertEqual(self.fx.saves,6)
+
+    def test_native_new_scalar_refuses_wrong_line_or_arguments(self):
+        self.configure(False)
+        for patch in [dict(start=0),dict(start=99999),dict(before='A'),dict(after=' Bad : BOOL := TRUE;\n'),
+                      dict(after=' Bad : BOOL := TRUE;\r\n More : BOOL;\r\n'),dict(declarationHash='0'*64)]:
+            r,_=self.insert_variable('Bad','BOOL','TRUE',lambda a:a['literalPatch'].update(patch))
+            self.assertEqual(r['status'],'conflict',r)
+        for changes in [dict(section='VAR_INPUT'),dict(type='REAL'),dict(name='IF'),dict(initializer='2'),
+                        dict(initializer='TRUE;\r\n X : BOOL'),dict(expectedOldInitializer='')]:
+            r,_=self.insert_variable('Bad','BOOL','TRUE',lambda a:a.update(changes))
+            self.assertEqual(r['status'],'conflict',r)
+        self.assertEqual(self.fx.adapter.attempts['replace'],0)
+        self.assertEqual(self.fx.saves,0)
+
     def test_add_rejects_wrong_span_value_or_result_before_dispatch(self):
         self.configure(True)
         decl = self.item.textual_declaration

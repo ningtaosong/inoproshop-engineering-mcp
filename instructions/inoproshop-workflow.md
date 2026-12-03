@@ -1,10 +1,10 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.45.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.46.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
-默认project_open(sessionMode="resident")保持原工程打开。object_list首查offset=0省略版本，续页传清单residentVersion。写前object_read取contentHash/residentVersion作为expectedHash/expectedResidentVersion。code_apply_change只改实现。excluded为未覆盖；内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit另传该次读回的expectedSnapshot/expectedDiskHash。add-struct-field仅向完整非空根普通STRUCT新增一个无初值字段；新旧字段限BOOL/DINT/TIME，传name/type，禁传initializer。根无子对象普通ST POU VAR或根GVL VAR_GLOBAL的唯一BOOL/DINT/TIME单变量：set-initializer改已有显式字面初值，add-initializer仅补缺失初值。传name/initializer，不传section/type。重名、特殊声明、嵌套、数组及解析缺口拒绝。
+默认project_open(sessionMode="resident")保持原工程打开。object_list首查offset=0省略版本，续页传清单residentVersion。写前object_read取contentHash/residentVersion作为expectedHash/expectedResidentVersion。code_apply_change只改实现。excluded为未覆盖；内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit另传该次读回的expectedSnapshot/expectedDiskHash。add-struct-field仅向完整非空根普通STRUCT新增一个无初值字段；新旧字段限BOOL/DINT/TIME，传name/type，禁传initializer。根无子对象普通ST POU VAR或根GVL VAR_GLOBAL限唯一普通声明块、BOOL/DINT/TIME单变量。add传新name/type/initializer；set-initializer替换已有显式初值，add-initializer补缺失初值，两者传name/initializer不传type。均不传section。重名、特殊声明、嵌套、数组及解析缺口拒绝。
 
 每次实际修改经严格读回后自动保存原路径，保存核实通过才成功，保持工程打开。保存提交当前工程全部未保存内容，不限目标对象。只读/相同内容不保存；不另要逐次保存确认。旧版本/编译失效，下次读取使用新版本；保存不明、外部磁盘变化或unknown立即停止，不重存、回滚或恢复旧请求。未提供手动接纳版本工具。
 

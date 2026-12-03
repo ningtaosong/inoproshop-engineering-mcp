@@ -903,6 +903,54 @@ test('resident exit after completed response does not rewrite previous success',
 });
 
 const scalarCases=[['Active','BOOL','FALSE','TRUE'],['Count','DINT','7','-2147483648'],['Delay','TIME','T#3s','T#60000ms']];
+for(const gvl of [false,true])test('resident scalar add keeps original text and saves each new variable '+(gvl?'GVL':'POU'),async t=>{
+ const f=await initializerFixture(t,gvl);
+ let read=await f.read(),expected=read.data.declaration;
+ const impl=read.data.implementation;
+ for(const [base,type,,value] of scalarCases){
+  const name='Added'+base,id=randomUUID(),args={action:'add',type};
+  const result=await f.set(read,id,name,value,args);
+  assert.equal(result.status,'succeeded',JSON.stringify(result));
+  expected=expected.replace('END_VAR','  '+name+' : '+type+' := '+value+';\r\nEND_VAR');
+  assert.equal(result.data.declaration,expected);
+  assert.equal(result.data.saveCalls,1);assert.equal(result.data.closed,false);
+  assert.equal((await f.set(read,id,name,value,args)).operationId,result.operationId);
+  read=await f.read();assert.equal(read.data.declaration,expected);assert.equal(read.data.implementation,impl);
+  const count=f.n.requests.length;
+  assert.equal((await f.set(read,randomUUID(),name.toLowerCase(),value,args)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ assert.equal(f.n.builds,0);
+ const build=await f.call('project_build',{...f.target,requestId:'explicit-build',expectedResidentVersion:read.data.residentVersion});
+ assert.equal(build.data.buildPassed,true);assert.equal(build.data.saveCalls,0);
+ assert.equal(f.n.saves,3);assert.equal(f.n.writes,3);assert.equal(f.n.launches,1);
+});
+test('resident scalar add rejects ambiguous blocks, stale versions and illegal names before dispatch',async t=>{
+ const f=await initializerFixture(t),node=f.n.state.nodes[OBJ],original=node.declaration,extra={action:'add',type:'DINT'};
+ for(const [declaration,name,value] of [
+  [original+'\r\nVAR RETAIN\r\nEND_VAR','Fresh','3'],[original+'\r\nVAR\r\nEND_VAR','Fresh','3'],
+  [original.replace('VAR\r\n','VAR CONSTANT\r\n'),'Fresh','3'],[original.replace('END_VAR',''),'Fresh','3'],
+  [original,'IF','3'],[original,'Fresh','2147483648'],
+  ['FUNCTION Logic : DINT\nVAR\nEND_VAR','logic','3'],
+  ['PROGRAM Logic\nVAR_INPUT\nFresh:BOOL;\nEND_VAR\nVAR\nEND_VAR','fresh','3']
+ ]){
+  node.declaration=declaration;const r=await f.read(),count=f.n.requests.length;
+  assert.equal((await f.set(r,randomUUID(),name,value,extra)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ node.declaration=original;const r=await f.read(),count=f.n.requests.length;
+ for(const key of ['expectedResidentVersion','expectedHash','expectedSnapshot','expectedDiskHash'])
+  assert.equal((await f.set(r,randomUUID(),'Fresh','3',{...extra,[key]:'c'.repeat(64)})).status,'conflict');
+ assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);assert.equal(f.n.saves,0);
+});
+for(const fault of ['struct-extra','save-read-mismatch','save-receipt-missing'])test('resident scalar add freezes unconfirmed '+fault,async t=>{
+ const f=await initializerFixture(t),r=await f.read(),id=randomUUID(),args={action:'add',type:'DINT'};
+ f.n.fault=fault;
+ const result=await f.set(r,id,'Fresh','7',args);assert.equal(result.status,'unknown',JSON.stringify(result));
+ assert.equal((await f.set(r,id,'Fresh','7',args)).operationId,result.operationId);
+ assert.notEqual((await f.set(r,randomUUID(),'Other','7',args)).status,'succeeded');
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,fault==='struct-extra'?0:1);
+});
 for(const gvl of [false,true])test('resident add-initializer inserts once at the original semicolon '+(gvl?'GVL':'POU'),async t=>{
  const f=await initializerFixture(t,gvl),node=f.n.state.nodes[OBJ];
  for(const [name,type,old] of scalarCases)node.declaration=node.declaration.replace(name+' : '+type+' := '+old,name+' : '+type+' (* 中文 😀 ; *)\r\n ');

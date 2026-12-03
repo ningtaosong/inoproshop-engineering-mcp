@@ -85,7 +85,7 @@ export function checkedInitializer(type:VariableType,raw:string):string {
 }
 
 export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'function_block',objectName:string,edit:VariableEdit,directChildNames?:string[]){
-  const residentScalar=edit.expectedResidentVersion!==undefined&&(edit.action==='set-initializer'||edit.action==='add-initializer');
+  const residentScalar=edit.expectedResidentVersion!==undefined;
   const source=normalize(declaration);
   checkVariableName(edit.name);
   if(edit.section&&(kind!=='function_block'||!['VAR_INPUT','VAR_OUTPUT'].includes(edit.section)))
@@ -193,14 +193,21 @@ export function planVariableEdit(declaration:string,kind:'gvl'|'st_pou'|'functio
 export function planResidentInitializer(obj:{objectType:string;path:string[];declaration:string},edit:VariableEdit){
   const kind=obj.objectType;
   if(kind!=='st_pou'&&kind!=='function_block'&&kind!=='gvl')throw Error('Ordinary root ST POU or GVL required');
-  if((edit.action!=='set-initializer'&&edit.action!=='add-initializer')||!edit.expectedResidentVersion)throw Error('Current resident initializer request required');
+  if(!['add','set-initializer','add-initializer'].includes(edit.action)||!edit.expectedResidentVersion)throw Error('Current resident scalar edit required');
   const raw=obj.declaration,plan=planVariableEdit(raw,kind,obj.path.at(-1)!,edit);
   let start=0;
   for(let i=0;i<plan.range.startOffset;i++)start+=raw.startsWith('\r\n',start)?2:1;
-  if(edit.action==='add-initializer'?raw[start]!==';':raw.slice(start,start+plan.before.length)!==plan.before)
+  let after=plan.after;
+  if(edit.action==='add'){
+    // The batch planner inserts a single LF-terminated declaration before END_VAR.
+    // Match the native line ending immediately before that insertion, including in mixed-EOL text.
+    const newline=raw.slice(0,start).match(/(\r\n|\r|\n)$/)?.[0];
+    if(!newline||!/^[ \t]*END_VAR\b/i.test(raw.slice(start)))throw Error('Native declaration block boundary differs');
+    after=after.slice(0,-1)+newline;
+  }else if(edit.action==='add-initializer'?raw[start]!==';':raw.slice(start,start+plan.before.length)!==plan.before)
     throw Error('Native initializer range differs');
-  const declaration=raw.slice(0,start)+plan.after+raw.slice(start+plan.before.length);
-  return {patch:{start,before:plan.before,after:plan.after,declarationHash:digest(declaration)},declaration};
+  const declaration=raw.slice(0,start)+after+raw.slice(start+plan.before.length);
+  return {patch:{start,before:plan.before,after,declarationHash:digest(declaration)},declaration};
 }
 
 // A member-table row is a locator, never a type assertion or a write offset.

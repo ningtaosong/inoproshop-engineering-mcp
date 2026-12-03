@@ -395,6 +395,12 @@ def struct_code(source):
             if chars[j]!='\n':chars[j]=' '
     return u''.join(chars)
 
+def valid_scalar_literal(typ,value):
+    if typ=='BOOL':return value.upper() in ('TRUE','FALSE')
+    if typ=='DINT':return bool(re.match(r'(?:0|[1-9][0-9]*|-[1-9][0-9]*)\Z',value)) and -2147483648<=int(value)<=2147483647
+    lit=re.match(r'T#(0|[1-9][0-9]*)(ms|s)\Z',value,re.I)
+    return typ=='TIME' and lit is not None and int(lit.group(1))*(1000 if lit.group(2).lower()=='s' else 1)<=60000
+
 def struct_fields(raw,name):
     source=source_text(raw).replace('\r\n','\n').replace('\r','\n');code=struct_code(source)
     match=re.match(r'\s*TYPE\s+'+re.escape(name)+r'\s*:\s*STRUCT\s+(.+?)\s*END_STRUCT\s+END_TYPE\s*\Z',code,re.I|re.S)
@@ -408,13 +414,7 @@ def struct_fields(raw,name):
         if first is None:first=offset+field.start(1)
         offset+=len(row)+1
         value=field.group(3);typ=field.group(2).upper()
-        if value is not None:
-            if typ=='BOOL':valid=value.upper() in ('TRUE','FALSE')
-            elif typ=='DINT':valid=bool(re.match(r'(?:0|[1-9][0-9]*|-[1-9][0-9]*)\Z',value)) and -2147483648<=int(value)<=2147483647
-            else:
-                lit=re.match(r'T#(0|[1-9][0-9]*)(ms|s)\Z',value,re.I)
-                valid=bool(lit) and int(lit.group(1))*(1000 if lit.group(2).lower()=='s' else 1)<=60000
-            if not valid:raise Rejection('Unsupported existing scalar initializer')
+        if value is not None and not valid_scalar_literal(typ,value):raise Rejection('Unsupported existing scalar initializer')
     return source,code,seen,first
 
 def plan_struct_field(obj,args):
@@ -602,8 +602,10 @@ class ResidentSession(object):
                     if args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk:raise Rejection('Structure project or disk version changed')
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
-                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or args.get('action') not in ('set-initializer','add-initializer')
-                        or any(k in args for k in ('section','type','expectedOldType','memberName','typeObjectId','expectedTypeHash'))
+                    action=args.get('action')
+                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer')
+                        or (action!='add' and 'type' in args)
+                        or any(k in args for k in ('section','expectedOldType','memberName','typeObjectId','expectedTypeHash'))
                         or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
                         raise Rejection('Initializer target or version differs')
                     patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
@@ -611,7 +613,17 @@ class ResidentSession(object):
                     if type(start) not in int_types or start<0:
                         raise Rejection('Native initializer span differs from plan')
                     offset=start*2
-                    if args['action']=='add-initializer':
+                    if action=='add':
+                        name=args['name'];typ=args.get('type');value=args['initializer']
+                        struct_field_name(name)
+                        if old!='' or 'expectedOldInitializer' in args or not valid_scalar_literal(typ,value):
+                            raise Rejection('Expected one new initialized scalar')
+                        prefix=raw[:offset].decode('utf-16-le');tail=raw[offset:].decode('utf-16-le')
+                        ending=re.search(r'(\r\n|\r|\n)\Z',prefix)
+                        if (not ending or not re.match(r'[ \t]*END_VAR\b',tail,re.I)
+                            or new.lstrip(' \t')!=name+' : '+typ+' := '+value+';'+ending.group(1)):
+                            raise Rejection('New variable must occupy one line before END_VAR')
+                    elif action=='add-initializer':
                         if old!='' or 'expectedOldInitializer' in args or new!=' := '+args['initializer'] or raw[offset:offset+2]!=b';\x00':
                             raise Rejection('Native initializer insertion must precede the declaration semicolon')
                     elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old

@@ -21,6 +21,9 @@ for(const [header,objectType] of [['FUNCTION Sum : DINT','st_pou'],['FUNCTION_BL
   assert.equal(planResidentInitializer(missing,add).declaration,declaration.replace(':= 7',':= 8'));
   assert.throws(()=>planResidentInitializer(obj,add),/already exists/);
   assert.throws(()=>planResidentInitializer(missing,{...add,section:'VAR_INPUT'}));
+  const create={...edit,action:'add',name:'Fresh',type:'TIME',initializer:'T#8s'};
+  assert.equal(planResidentInitializer(obj,create).declaration,declaration.replace(' // 保留\r\nEND_VAR',' // 保留\r\n Fresh : TIME := T#8s;\r\nEND_VAR'));
+  assert.throws(()=>planResidentInitializer(obj,{...create,name:'enabled'}),/conflict/);
  });
 
 test('STRUCT extension preserves historical variable_edit projection and all output',async()=>{
@@ -30,6 +33,16 @@ test('STRUCT extension preserves historical variable_edit projection and all out
  const s=z.toJSONSchema(schemas.variable_edit,{io:'input'});
  assert.equal(VERSION,currentPackageVersion);assert.equal(Object.keys(schemas).length,38);
  assert.ok(!s.required.includes('initializer'));assert.ok(s.properties.action.enum.includes('add-struct-field'));assert.ok(s.properties.expectedResidentVersion);
+});
+test('resident scalar add follows the local delimiter of an empty ordinary block',()=>{
+ for(const eol of ['\r','\n','\r\n']){
+  const declaration='VAR_GLOBAL\r\n (* END_VAR Fresh : DINT; 😀 *)'+eol+'\tEND_VAR';
+  const obj={objectType:'gvl',path:['Application','Config'],declaration};
+  const plan=planResidentInitializer(obj,{action:'add',name:'Fresh',type:'DINT',initializer:'-3',expectedResidentVersion:'b'.repeat(64)});
+  const start=declaration.lastIndexOf('\tEND_VAR'),line='    Fresh : DINT := -3;'+eol;
+  assert.equal(plan.patch.start,start);assert.equal(plan.patch.after,line);
+  assert.equal(plan.declaration,declaration.slice(0,start)+line+declaration.slice(start));
+ }
 });
 test('field-add rejects legacy initializer arguments and missing resident version',()=>{
  const request={requestId:'excluded-action',projectId:'10000000-0000-4000-8000-000000000001',applicationId:'10000000-0000-4000-8000-000000000002',objectId:'10000000-0000-4000-8000-000000000003',expectedHash:'a'.repeat(64),expectedSnapshot:'b'.repeat(64),expectedDiskHash:'c'.repeat(64),action:'add-struct-field',name:'Enable',type:'BOOL',initializer:'TRUE'};
@@ -42,6 +55,10 @@ test('resident scalar initializer uses the existing input fields and excludes in
  assert.ok(schemas.variable_edit.safeParse(args).success);
  const add={...args,action:'add-initializer'};
  assert.ok(schemas.variable_edit.safeParse(add).success);
+ const create={...args,action:'add',type:'BOOL'};
+ assert.ok(schemas.variable_edit.safeParse(create).success);
+ for(const change of [{section:'VAR_INPUT'},{section:'VAR_OUTPUT'},{type:undefined},{type:'REAL'},{initializer:undefined},{expectedOldInitializer:'FALSE'},{memberName:'x'}])
+  assert.equal(schemas.variable_edit.safeParse({...create,...change}).success,false);
  for(const change of [{section:'VAR_INPUT'},{type:'BOOL'},{expectedOldInitializer:'FALSE'},{literalPatch:{start:1}}])
   assert.equal(schemas.variable_edit.safeParse({...add,...change}).success,false);
  for(const change of [{section:'VAR_INPUT',expectedOldInitializer:'FALSE'},{type:'BOOL'},{literalPatch:{start:1}}])
