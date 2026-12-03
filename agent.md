@@ -8,7 +8,7 @@
 
 main 已整合 0.48.0 候选版，保留 38 项工具。直接 MCP 与 DSH CLI 已在常驻根 PROGRAM 的普通 VAR 和根 GVL 的 VAR_GLOBAL 完成类型与显式初值同步修改验收，并通过派发前拒绝后的只读退出复验。接口区改类型、聚合成员编辑继续按后续范围单独验证。[工程、保存、编译和退出记录](docs/resident-variable-set-type-0480.md) 日常 DSH 入口已切换至 0.48.0，已通过一次无工程 CLI 版本查询；0.47.0 固定构建可回退。公开下载版本仍为 v0.43.5。[日常入口与 CLI 接入](docs/resident-variable-set-type-0480.md#日常入口与-cli-接入)
 
-当前离线开发项是常驻根 GVL 的 `set-member-initializer`，仅替换已有显式字段值。补写缺失字段值按后续独立子项验收。
+0.49.0 功能分支已通过常驻根 GVL 的 `set-member-initializer` 验收。直接 MCP 连续替换三个已有成员值，DSH CLI 单任务替换一个，均逐次保存并读回。补写缺失成员值按后续独立子项验收。[范围与两端实测](docs/resident-set-member-initializer-0490.md)
 
 上一版 0.47.0 合入时，保持 38 项工具。常驻工程支持新增带字面初值的普通变量，以及修改、补写已有变量的显式初值。普通变量新增已在根 PROGRAM 和根 GVL 上验收，接口区三种动作已在根 FUNCTION_BLOCK 上验收。日常 DSH 入口已切到 0.47.0。安装版 DSH CLI 已通过一次无工程版本查询，0.46.0 固定构建可回退。公开发布版本为 v0.43.5。[日常入口与 CLI 接入](docs/resident-fb-interface-0470.md#日常入口与-cli-接入) · [0.46.0 工程验收](docs/resident-variable-add-0460.md#真实工程结果) · [0.45.0 固定入口与接入记录](docs/resident-add-initializer-0450.md#日常入口与-cli-接入)
 
