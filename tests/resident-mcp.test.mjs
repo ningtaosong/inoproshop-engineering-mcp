@@ -1262,8 +1262,39 @@ async function memberFixture(t){
  const readType=()=>f.call('object_read',{...f.target,objectId:typeId});
  const edit=(read,typeRead,id,memberName,old,value,extra={})=>f.set(read,id,'Config2',value,{action:'set-member-initializer',memberName,
   expectedOldInitializer:old,typeObjectId:typeId,expectedTypeHash:typeRead.data.contentHash,...extra});
- return {...f,typeId,readType,edit};
+ const add=(read,typeRead,id,name,memberName,value)=>f.set(read,id,name,value,{action:'add-member-initializer',memberName,
+  typeObjectId:typeId,expectedTypeHash:typeRead.data.contentHash});
+ return {...f,typeId,readType,edit,add};
 }
+test('resident member addition inserts once at the selected aggregate close using the current DUT spelling',async t=>{
+ const f=await memberFixture(t),node=f.n.state.nodes[OBJ];
+ node.declaration=node.declaration.replace('Count := (* 7 *) 7, ','').replace('Count := 7);','Count := 7 // 中文 😀 Ready := TRUE )\r\n );');
+ for(const [parent,member,value,boundary] of [['Other','Ready','FALSE','\r\n );'],['Other','Delay','T#9s','Ready := FALSE);'],['Config2','Count','-7','Delay := T#5s);']]){
+  const read=await f.read(),type=await f.readType(),id=randomUUID();
+  const expected=read.data.declaration.replace(boundary,boundary.replace(');',', '+member+' := '+value+');'));
+  assert.notEqual(expected,read.data.declaration);
+  const result=await f.add(read,type,id,parent,member.toLowerCase(),value);
+  assert.equal(result.status,'succeeded',JSON.stringify(result.error));assert.equal(result.data.saveCalls,1);
+  assert.equal((await f.read()).data.declaration,expected);
+  assert.equal((await f.readType()).data.declaration,type.data.declaration);
+  assert.equal((await f.add(read,type,id,parent,member.toLowerCase(),value)).operationId,result.operationId);
+  const fresh=await f.read(),current=await f.readType(),count=f.n.requests.length;
+  assert.equal((await f.add(fresh,current,randomUUID(),parent,member,value)).status,'conflict');
+  assert.equal(f.n.requests.length,count);
+ }
+ assert.equal(f.n.writes,3);assert.equal(f.n.saves,3);
+});
+test('resident member addition requires the current DUT before dispatch and conserves it before save',async t=>{
+ const f=await memberFixture(t),oldType=await f.readType();
+ f.n.state.nodes[f.typeId].declaration+=' // changed';
+ const read=await f.read(),count=f.n.requests.length;
+ assert.equal((await f.add(read,oldType,randomUUID(),'Other','Ready','TRUE')).status,'conflict');
+ assert.equal(f.n.requests.length,count);
+ const type=await f.readType(),id=randomUUID();f.n.fault='after-dut';
+ const result=await f.add(read,type,id,'Other','Ready','TRUE');
+ assert.equal(result.status,'unknown');assert.equal((await f.add(read,type,id,'Other','Ready','TRUE')).operationId,result.operationId);
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
+});
 test('resident member edit reads the GVL and native DUT, saves only the chosen literal',async t=>{
  const f=await memberFixture(t);
  for(const [member,old,value] of [['Count','7','-15'],['Ready','TRUE','FALSE'],['Delay','T#5s','T#9s']]){

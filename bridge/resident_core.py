@@ -603,12 +603,13 @@ class ResidentSession(object):
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
                     action=args.get('action')
-                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or action not in ('add','set-initializer','add-initializer','set-type','set-member-initializer')
+                    member_edit=action in ('set-member-initializer','add-member-initializer')
+                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or not (member_edit or action in ('add','set-initializer','add-initializer','set-type'))
                         or (action not in ('add','set-type') and 'type' in args)
                         or (action!='set-type' and 'expectedOldType' in args)
                         or ('section' in args and (action=='set-type' or obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
                             or (action=='set-initializer' and 'expectedOldInitializer' not in args)))
-                        or (action!='set-member-initializer' and any(k in args for k in ('memberName','typeObjectId','expectedTypeHash')))
+                        or (not member_edit and any(k in args for k in ('memberName','typeObjectId','expectedTypeHash')))
                         or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
                         raise Rejection('Initializer target or version differs')
                     patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
@@ -629,10 +630,15 @@ class ResidentSession(object):
                     elif action=='add-initializer':
                         if old!='' or 'expectedOldInitializer' in args or new!=' := '+args['initializer'] or raw[offset:offset+2]!=b';\x00':
                             raise Rejection('Native initializer insertion must precede the declaration semicolon')
+                    elif action=='add-member-initializer':
+                        member,sep,value=new.partition(' := ')
+                        if (old!='' or 'expectedOldInitializer' in args or raw[offset:offset+2]!=b')\x00'
+                            or member.lower()!=', '+args['memberName'].lower() or not sep or value!=args['initializer']):
+                            raise Rejection('Expected one named member insertion before the aggregate close')
                     elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old
                           or raw[offset:offset+len(old)*2]!=old.encode('utf-16-le')):
                         raise Rejection('Native initializer span differs from plan')
-                    if action=='set-member-initializer':
+                    if member_edit:
                         dut=object_data(before,args['typeObjectId'],aid)
                         type_name=dut['path'][-1].lower()
                         matches=[n for n in before['nodes'].values() if n['applicationId']==aid and n['path'] and n['path'][-1].lower()==type_name]
@@ -640,8 +646,9 @@ class ResidentSession(object):
                         fields=struct_fields(dut['declaration'],dut['path'][-1])[2]
                         field_type=fields.get(args['memberName'].lower())
                         if (obj['objectType']!='gvl' or dut['path'][:-1]!=before['nodes'][aid]['path']
-                            or len(matches)!=1 or dut['contentHash']!=args['expectedTypeHash'] or args.get('expectedOldInitializer')!=old
-                            or not valid_scalar_literal(field_type,old) or not valid_scalar_literal(field_type,new)):
+                            or len(matches)!=1 or dut['contentHash']!=args['expectedTypeHash']
+                            or not valid_scalar_literal(field_type,args['initializer'])
+                            or (action=='set-member-initializer' and (args.get('expectedOldInitializer')!=old or not valid_scalar_literal(field_type,old)))):
                             raise Rejection('Member type binding or literal differs')
                     prefix=raw[:offset]
                     if action=='set-type':

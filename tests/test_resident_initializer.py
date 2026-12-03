@@ -46,6 +46,37 @@ class InitializerCases(unittest.TestCase):
         self.assertEqual(self.item.textual_declaration.text, expected)
         self.assertEqual(self.fx.saves, 1)
 
+    def test_member_insertion_checks_fragment_anchor_and_field_type(self):
+        self.configure_member()
+        dut = self.fx.call('read', objectId=f.OTHER)['data']
+        read = self.fx.call('read', objectId=f.OBJ)['data']
+        raw = read['declaration']
+        pos = raw.index(');', raw.index('Copy :'))
+        start = len(raw[:pos].encode('utf-16-le')) // 2
+        added = ', Ready := FALSE'
+        expected = raw[:pos] + added + raw[pos:]
+        patch = dict(start=start, before='', after=added,
+                     declarationHash=hashlib.sha256(expected.encode('utf-8')).hexdigest())
+        args = dict(action='add-member-initializer', objectId=f.OBJ, name='Copy', memberName='ready',
+                    initializer='FALSE', typeObjectId=f.OTHER, expectedTypeHash=dut['contentHash'],
+                    expectedHash=read['contentHash'], expectedSnapshot=read['snapshot'], expectedDiskHash=read['diskHash'],
+                    expectedResidentVersion=read['residentVersion'], literalPatch=patch)
+        for wrong in [dict(start=start-1), dict(before='7'), dict(after=', Delay := FALSE'),
+                      dict(after=', Ready := TRUE'), dict(after=added+', Count := 2')]:
+            result = self.fx.call('set_initializer', **dict(args, literalPatch=dict(patch, **wrong)))
+            self.assertEqual(result['status'], 'conflict', result)
+        for wrong in [dict(expectedOldInitializer='FALSE'), dict(expectedTypeHash='0'*64),
+                      dict(initializer='9', literalPatch=dict(patch, after=', Ready := 9'))]:
+            result = self.fx.call('set_initializer', **dict(args, **wrong))
+            self.assertEqual(result['status'], 'conflict', result)
+        self.assertEqual(self.fx.adapter.attempts['replace'], 0)
+        self.assertEqual(self.fx.saves, 0)
+        result = self.fx.call('set_initializer', **args)
+        self.assertEqual(result['status'], 'succeeded', result)
+        self.assertEqual(self.item.textual_declaration.text, expected)
+        self.assertEqual(self.fx.adapter.attempts['replace'], 1)
+        self.assertEqual(self.fx.saves, 1)
+
     def configure(self, gvl):
         header = 'PROGRAM Logic\r\nVAR'
         if gvl:

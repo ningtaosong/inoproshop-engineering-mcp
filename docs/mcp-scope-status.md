@@ -8,7 +8,7 @@
 
 ## 产品边界
 
-main 当前为 0.49.0 候选版。常驻根 GVL 支持替换同一 Application 根 STRUCT 中已有显式成员的字面初值；当前要求该结构体的全部直接字段为普通 BOOL、DINT 或 TIME。补写缺失成员值仍走 batch。[成员初值修改与验收](resident-set-member-initializer-0490.md) 常驻根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL 支持同步修改已有单变量的类型和显式初值。[类型与初值同步修改范围及验收](resident-variable-set-type-0480.md)
+main 当前为 0.50.0 候选版。常驻根 GVL 可编辑完整、非空的具名聚合初值，支持替换一个已有显式值或补写一个缺少显式值的直接字段。类型须为同一 Application 的根 STRUCT，全部直接字段均为普通 BOOL、DINT 或 TIME。补写时若该成员已有值，请求会被拒绝。[成员替换](resident-set-member-initializer-0490.md) · [成员补写与关闭取证边界](resident-add-member-initializer-0500.md) 常驻根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL 也支持同步修改已有单变量的类型和显式初值。[类型与初值同步修改](resident-variable-set-type-0480.md)
 
 0.47.0 已验证根级无子对象普通 ST 功能块的输入、输出区变量新增、已有初值替换和缺失初值补写。[变量编辑说明](variable-edit.md) · [直接 MCP 与 DSH CLI 验收](resident-fb-interface-0470.md#真实工程结果)
 

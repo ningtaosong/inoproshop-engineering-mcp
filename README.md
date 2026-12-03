@@ -4,7 +4,7 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.49.0 候选版，共 38 项工具。常驻工程支持新增带初值的普通变量，也可修改或补写已有变量的显式初值。根 GVL 中结构体变量的已有显式成员初值也可单独修改，例如把 `Config2.DelayTime` 从 5 秒改成 8 秒。[支持范围与验收](docs/resident-set-member-initializer-0490.md) 下方安装步骤对应已发布的 v0.43.5。
+main 当前为 0.50.0 候选版，共 38 项工具。常驻工程可新增带初值的普通变量，也可修改或补写变量初值。在根 GVL 的非空具名结构体初值中，可替换已赋值的直接成员，也可给缺少显式值的已有字段补值，例如给 `ConfigCount.Count` 补上 `17`。下方安装步骤对应已发布的 v0.43.5。[成员替换范围](docs/resident-set-member-initializer-0490.md) · [成员补写与验收边界](docs/resident-add-member-initializer-0500.md)
 
 对于根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL，已有显式初值的 BOOL、DINT、TIME 单变量还可同时修改类型与初值。[类型同步修改验收](docs/resident-variable-set-type-0480.md)
 
