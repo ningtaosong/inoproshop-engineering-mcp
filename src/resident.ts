@@ -16,8 +16,10 @@ import {PROPERTY_NATIVE,ACCESSOR_NATIVE} from './properties.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 import {FOLDER_NATIVE} from './organization.js';
 import {verifyOrganizationChange,verifyStructurePage} from './resident-organization.js';
+import {residentTaskInventory,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
+import {taskConfigurationVersion} from './task-config.js';
 
-export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object']);
+export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update']);
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
 export const residentHash=(v:unknown)=>digest(stable(v));
@@ -166,19 +168,26 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  let final=before.state,finalDeps=deps,finalDisk=before.diskHash;
  if(request.command==='build'){final=await verifyResidentBuild(request,data,directory,before,version);finalDeps=residentDependencies(final);}
  if(request.command==='structure')await verifyStructurePage(request,result,directory,before);
- if(request.command==='create_folder'||request.command==='move_object'){
-  const a=request.args,moving=request.command==='move_object',unchanged=moving&&a.sourceParentId===a.targetParentId;
-  if(a.expectedResidentVersion!==version||a.expectedDiskHash!==before.diskHash)throw Error('Organization write version differs');
+ if(request.command==='tasks'){
+  const inventory=residentTaskInventory(before.state,request.args,await readJson(path.join(directory,'task-order.json')));
+  if(Object.entries(inventory).some(([k,v])=>!equal(data[k],v))||data.configurationVersion!==taskConfigurationVersion(inventory)||
+     data.memoryModified!==false)throw Error('Task query differs from native inventory');
+ }
+ if(request.command==='create_folder'||request.command==='move_object'||request.command==='task_update'){
+  const a=request.args,moving=request.command==='move_object',task=request.command==='task_update';
+  const unchanged=task?data.noOp===true:moving&&a.sourceParentId===a.targetParentId;
+  if(a.expectedResidentVersion!==version||a.expectedDiskHash!==before.diskHash)throw Error('Write version differs');
   if(unchanged){
+   if(task)await verifyTaskSetters(directory,[]);
    const [checkpoint,pre,noop,dispatch,saveCall]=await Promise.all(['checkpoint','predispatch','no-op','dispatch','save-call'].map(n=>readJson(path.join(directory,n+'.json'))));
    if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(pre,before)||
      !equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||saveCall||data.memoryModified!==false||data.persistedToProject!==false)
-    throw Error('Same-position move was not a verified no-op');
+    throw Error('Unchanged request was not a verified no-op');
   }else{
    const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
   }
-  const expected=verifyOrganizationChange(before.state,final,a,moving);
-  if(Object.entries(expected).some(([k,v])=>!equal(data[k],v)))throw Error('Organization result differs from verified native state');
+  const expected=task?verifyTaskUpdate(before.state,final,a,await readJson(path.join(directory,'task-order.json'))):verifyOrganizationChange(before.state,final,a,moving);
+  if(Object.entries(expected).some(([k,v])=>!equal(data[k],v)))throw Error('Result differs from verified native state');
  }
  if(request.command==='add_struct_field'||request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'||request.command==='create_property'){
   const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;

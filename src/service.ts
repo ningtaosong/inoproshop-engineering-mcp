@@ -521,7 +521,7 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
         if(residentWrite){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
@@ -619,7 +619,8 @@ export class EngineeringService {
     }
     // Keep the verified native result in the lifecycle record. toolOutput
     // bounds the structure page on both the initial call and status reads.
-    return replySchema.parse(raw);
+    const result=replySchema.parse(raw);
+    return command==='tasks'?taskResult(result,args):result;
   }
   private publishTaskCallEvidence(file:string,value:unknown) {return atomicJson(file,value);}
   private async validateCallEvidence(op:Operation,parsed:Reply,session?:Session) {
@@ -1040,7 +1041,7 @@ export class EngineeringService {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
     const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
-      project_open:'inspect',project_structure:'structure',folder_create:'create_folder',object_move:'move_object',
+      project_open:'inspect',project_structure:'structure',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',
       object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
       declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
     } as Record<string,string>)[op.tool];
@@ -1130,7 +1131,7 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
       throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
     if(op.tool==='property_create'){
@@ -1161,6 +1162,20 @@ export class EngineeringService {
       const command=residentCommand;
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
       if(command==='structure')return this.bridge(op,command,s,{...a,applicationId:s.applicationId});
+      if(command==='tasks')return this.bridge(op,command,s,a);
+      if(command==='task_update'){
+        validateTaskPatch(a);
+        if(a.expectedDiskHash!==s.diskHash||(await residentDisk(s.workingPath)).diskHash!==s.diskHash)
+          throw new DomainError('conflict','TASK_DISK_CHANGED','任务配置与当前磁盘版本不匹配');
+        const current=(await this.store.operations()).some(previous=>{
+          const d=previous.response?.data;
+          return previous.status==='succeeded'&&previous.resident&&previous.project?.sessionId===s.sessionId&&
+            ['task_inspect','task_config_update'].includes(previous.tool)&&d?.applicationId===a.applicationId&&
+            d?.diskHash===s.diskHash&&d?.residentVersion===s.residentVersion&&d?.configurationVersion===a.expectedTaskVersion;
+        });
+        if(!current)throw new DomainError('conflict','TASK_VERSION_CHANGED','请用 task_inspect 读取当前会话的任务版本');
+        return this.bridge(op,command,s,{...a,expectedResidentVersion:s.residentVersion});
+      }
       if(command==='create_folder'||command==='move_object'){
         if(a.expectedDiskHash!==s.diskHash||(await residentDisk(s.workingPath)).diskHash!==s.diskHash)
           throw new DomainError('conflict','ORGANIZATION_DISK_CHANGED','结构或磁盘版本已变化');

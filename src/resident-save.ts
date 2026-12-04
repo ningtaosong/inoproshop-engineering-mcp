@@ -5,6 +5,7 @@ import {residentHash,residentDependencies,residentVersion,residentObject,residen
 import {buildStateView} from './resident-build.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
 import {verifyOrganizationChange} from './resident-organization.js';
+import {verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 
 export const SAVE_POLICY='resident-confirmed-change-save-v1';
 const equal=(a:unknown,b:unknown)=>residentHash(a)===residentHash(b);
@@ -19,7 +20,12 @@ export async function verifyWrittenState(request:any,directory:string) {
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  let expected=structuredClone(deps),action:string,insertion:any;
- if(request.command==='create_folder'||request.command==='move_object'){
+ if(request.command==='task_update'){
+  const update=verifyTaskUpdate(before.state,after.state,a,await readJson(path.join(directory,'task-order.json')));
+  if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state)||!update.changed)throw Error('Task save preconditions differ');
+  await verifyTaskSetters(directory,update.actions);
+  expected=residentDependencies(after.state);action='update-task-config';
+ }else if(request.command==='create_folder'||request.command==='move_object'){
   const moving=request.command==='move_object';
   if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state)||!verifyOrganizationChange(before.state,after.state,a,moving).changed)
    throw Error('Organization save preconditions differ');
@@ -122,6 +128,7 @@ export async function verifyAutomaticSave(request:any,data:any,directory:string)
  const stateView=buildStateView(written);
  for(const value of [first,second]) {
   if(value?.dirtyBefore!==false||value?.dirtyAfter!==false||typeof value.diskHash!=='string'||!/^[0-9a-f]{64}$/.test(value.diskHash)||value.diskHash===request.diskHash||!equal(buildStateView(value.state),stateView))throw Error('Saved current readback/dirty/file evidence differs');
+  if(request.command==='task_update'&&!equal(value.state,written))throw Error('Saved task state or open project ownership differs');
   residentDependencies(value.state);
  }
  if(first.diskHash!==second.diskHash)throw Error('Saved file version unstable');
