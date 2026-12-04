@@ -19,7 +19,7 @@ import {verifyOrganizationChange,verifyStructurePage} from './resident-organizat
 import {residentTaskInventory,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 import {taskConfigurationVersion} from './task-config.js';
 
-export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update']);
+export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create']);
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
 export const residentHash=(v:unknown)=>digest(stable(v));
@@ -172,6 +172,10 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
   const inventory=residentTaskInventory(before.state,request.args,await readJson(path.join(directory,'task-order.json')));
   if(Object.entries(inventory).some(([k,v])=>!equal(data[k],v))||data.configurationVersion!==taskConfigurationVersion(inventory)||
      data.memoryModified!==false)throw Error('Task query differs from native inventory');
+ }
+ if(request.command==='task_create'){
+  const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
+  if(data.savedDiskHash!==finalDisk)throw Error('Created task saved file differs');
  }
  if(request.command==='create_folder'||request.command==='move_object'||request.command==='task_update'){
   const a=request.args,moving=request.command==='move_object',task=request.command==='task_update';

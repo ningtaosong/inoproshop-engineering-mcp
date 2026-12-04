@@ -5,7 +5,7 @@ import {residentHash,residentDependencies,residentVersion,residentObject,residen
 import {buildStateView} from './resident-build.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
 import {verifyOrganizationChange} from './resident-organization.js';
-import {verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
+import {verifyTaskCreate,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 
 export const SAVE_POLICY='resident-confirmed-change-save-v1';
 const equal=(a:unknown,b:unknown)=>residentHash(a)===residentHash(b);
@@ -15,12 +15,17 @@ export const saveAuthorization=(request:any,ready:any,image:any)=>({scheme:SAVE_
 
 // Independent verification before authorizing public save. Only the specified
 // source edit or one requested root object addition may change the snapshot.
-export async function verifyWrittenState(request:any,directory:string) {
+export async function verifyWrittenState(request:any,directory:string,resultData?:any) {
  const [before,checkpoint,pre,dispatch,after,check]=await Promise.all(['before','checkpoint','predispatch','dispatch','after','verification'].map(n=>readJson(path.join(directory,n+'.json'))));
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  let expected=structuredClone(deps),action:string,insertion:any;
- if(request.command==='task_update'){
+ if(request.command==='task_create'){
+  if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state))throw Error('Task create preconditions differ');
+  const created=await verifyTaskCreate(before.state,after.state,a,directory);
+  if(resultData&&Object.entries(created).some(([k,v])=>!equal(resultData[k],v)))throw Error('Task creation result differs');
+  expected=residentDependencies(after.state);action='create-task';
+ }else if(request.command==='task_update'){
   const update=verifyTaskUpdate(before.state,after.state,a,await readJson(path.join(directory,'task-order.json')));
   if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state)||!update.changed)throw Error('Task save preconditions differ');
   await verifyTaskSetters(directory,update.actions);
@@ -120,15 +125,17 @@ export async function verifyWrittenState(request:any,directory:string) {
 }
 
 export async function verifyAutomaticSave(request:any,data:any,directory:string) {
- const written=await verifyWrittenState(request,directory);
+ const written=await verifyWrittenState(request,directory,data);
  const [ready,authorization,call,returned,first,second,receipt]=await Promise.all(['save-ready','save-authorization','save-call','save-returned','save-read-first','save-read-second','save-receipt'].map(n=>readJson(path.join(directory,n+'.json'))));
  if(!equal(ready,saveReady(request,written))||!equal(authorization,saveAuthorization(request,ready,request.initialDisk))||
   !equal(call,{requestHash:residentHash(request),authorizationHash:residentHash(authorization),projectHandle:written.projectHandle,projectPath:written.projectPath,method:'ScriptProject.save',attempt:1})||
   !equal(returned,{requestHash:residentHash(request),callHash:residentHash(call),returned:true}))throw Error('Public save dispatch/return evidence differs');
  const stateView=buildStateView(written);
+ const taskContext=request.command==='task_create'?await readJson(path.join(directory,'task-context.json')):undefined;
  for(const value of [first,second]) {
   if(value?.dirtyBefore!==false||value?.dirtyAfter!==false||typeof value.diskHash!=='string'||!/^[0-9a-f]{64}$/.test(value.diskHash)||value.diskHash===request.diskHash||!equal(buildStateView(value.state),stateView))throw Error('Saved current readback/dirty/file evidence differs');
-  if(request.command==='task_update'&&!equal(value.state,written))throw Error('Saved task state or open project ownership differs');
+  if(['task_update','task_create'].includes(request.command)&&!equal(value.state,written))throw Error('Saved task state or open project ownership differs');
+  if(request.command==='task_create'&&!equal(value.taskContext,taskContext))throw Error('Saved task controller or configuration differs');
   residentDependencies(value.state);
  }
  if(first.diskHash!==second.diskHash)throw Error('Saved file version unstable');
