@@ -26,9 +26,10 @@ class OrganizationCases(unittest.TestCase):
             child(oid,PROP,c.ACCESSOR,name,'VAR\r\nEND_VAR',u'// 中文 😀 '+name)
         def capture(state,args,disk):
             self.captures+=1
-            self.native.node_order=[APP,OBJ,MID,PROP,GET,SET,OTHER]+([FOLDER] if FOLDER in self.nodes else [])
-            self.native.objects=dict((key,type('Item',(object,),dict(is_device=False))()) for key in self.nodes)
-            return c.NativeProjectAdapter.structure(self.native,state,args,disk)
+            adapter=c.NativeProjectAdapter(None,'test.project',None,None)
+            adapter.node_order=[APP,OBJ,MID,PROP,GET,SET,OTHER]+([FOLDER] if FOLDER in self.nodes else [])
+            adapter.objects=dict((key,type('Item',(object,),dict(is_device=False))()) for key in self.nodes)
+            return adapter.structure(state,args,disk)
         self.native.structure=capture
         def create(aid,name):
             self.factories+=1
@@ -77,14 +78,14 @@ class OrganizationCases(unittest.TestCase):
         self.assertEqual(self.native.saves,0)
 
     def test_native_tree_depth_and_unreadable_device_flag_exclude_write_version(self):
-        adapter=type('Adapter',(object,),{})()
+        adapter=c.NativeProjectAdapter(None,'test.project',None,None)
         class Unavailable(object):
             @property
             def is_device(self):raise ValueError('No native device flag')
         adapter.node_order=[APP];adapter.objects={APP:Unavailable()}
         state=copy.deepcopy(self.native.state);state['nodes']={APP:state['nodes'][APP]}
         args=dict(projectId=PROJECT,maxNodes=200)
-        partial=c.NativeProjectAdapter.structure(adapter,state,args,'a'*64)
+        partial=adapter.structure(state,args,'a'*64)
         self.assertTrue(partial['scope']['treeComplete']);self.assertFalse(partial['scope']['coverageComplete'])
         self.assertEqual(partial['organizationVersions'],{})
         pid=APP
@@ -92,7 +93,7 @@ class OrganizationCases(unittest.TestCase):
             oid='70000000-0000-4000-8000-%012d'%index
             state['nodes'][oid]=dict(state['nodes'][APP],objectId=oid,parentId=pid,path=state['nodes'][pid]['path']+['Child'])
             adapter.node_order.append(oid);adapter.objects[oid]=Unavailable();pid=oid
-        deep=c.NativeProjectAdapter.structure(adapter,state,args,'a'*64)
+        deep=adapter.structure(state,args,'a'*64)
         self.assertEqual(len(deep['nodes']),129);self.assertTrue(deep['scope']['truncated'])
         self.assertEqual(deep['scope']['enumerationFailures'][0]['stage'],'depth-limit')
         self.assertFalse(any(n['childrenRead'] for n in deep['nodes']));self.assertEqual(deep['organizationVersions'],{})
