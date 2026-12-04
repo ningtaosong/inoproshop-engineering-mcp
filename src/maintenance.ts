@@ -26,7 +26,11 @@ try {
     if(command==='evaluate')result=await evaluateIsolation(root,option('operation'));
     else if(command==='plan') {
       const op=option('operation'),reason=option('reason');if(!op||!reason)throw Error('plan 必须提供 --operation 和 --reason');
-      const value=await generatePlan(root,op,reason);result={schemaVersion:1,checksum:digest(canonical(value)),value};
+      const source=option('bootstrap-evidence'),hash=option('bootstrap-sha256');
+      if(args.includes('--bootstrap-evidence')||args.includes('--bootstrap-sha256')){
+        if(!source||!path.isAbsolute(source)||!hash||!/^[0-9a-f]{64}$/.test(hash))throw Error('须提供补充维护凭据的绝对路径及完整 SHA-256');
+      }
+      const value=await generatePlan(root,op,reason,source?{path:source,sha256:hash!}:undefined);result={schemaVersion:1,checksum:digest(canonical(value)),value};
     } else if(command==='legacy-save-owner'){
       const id=option('operation'),plan=option('historical-plan'),capture=option('capture-dir'),serviceArchive=option('service-archive');
       if(!id||!plan||!capture||!serviceArchive)throw Error('需要 --operation、--historical-plan、--capture-dir 和 --service-archive');

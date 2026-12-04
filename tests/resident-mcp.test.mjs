@@ -12,6 +12,7 @@ import {nativeInventoryResult} from '../dist/queries.js';
 import {toolOutput} from '../dist/native-output.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
+import {ownProcessIdentity} from '../dist/lease-process.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
 import {verifyClosedResident,verifyHistoricalClosedResident,sameClosedResidentProof,closedApplicationBinding} from '../dist/resident-reopen.js';
 import {EngineeringService} from '../dist/service.js';import {canonical,digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {DomainError,schemas,outputSchemas,VERSION} from '../dist/contracts.js';
@@ -29,10 +30,11 @@ test('archived native declaration and ST pair is a supported root PROGRAM',async
  const archive=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
  for(const {dependencies:s} of archive.snapshots){const id='76817b8e-cf3d-4b51-82a0-fb6e8bc7c778',raw=structuredClone(s),r=residentObject(s,id,s.applications[0]);assert.equal(r.objectId,id);assert.equal(r.implementation,s.nodes[id].implementation);assert.deepEqual(r.embeddedObjectTypes,s.nodes[id].embeddedObjectTypes);assert.deepEqual(s,raw);}
 });
-async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,initialDeclaration}={}){
+async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,initialDeclaration,prepareState}={}){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'InoPro resident ')),file=path.join(root,'case.project');await fs.writeFile(file,'fixed project');
  const identity={version:1,platform:process.platform,host:os.hostname().toLowerCase(),pid:12345,startId:'987654321'};
  const n={state:state(file),writes:0,saves:0,builds:0,requests:[],launches:0,fault:null,child:null,loops:[],running:true};
+ if(prepareState)prepareState(n.state);
  if(initialDeclaration)n.state.nodes[OBJ].declaration=initialDeclaration;
  const config={dataDir:path.join(root,'data'),executable:process.execPath,profile:'InoProShop(V1.9.1.6)',noUI:false,timeoutMs:1000,responseWaitMs:5000,testMode:true};
  const spawnHook=(_e,_a,options)=>{
@@ -48,12 +50,12 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
     if(n.fault==='timeout')return;
     const before=structuredClone(n.state),d=deps(before),version=hash({dependencies:d,diskHash:req.diskHash}),put=(name,v)=>exclusiveJson(path.join(req.directory,name),v);
     await put('before.json',{state:before,diskHash:req.diskHash});
-    const data={applications:[{applicationId:APP,path:['Application']}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
+    const data={applications:[{applicationId:APP,path:before.nodes[APP].path}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
     const organizing=['create_folder','move_object'].includes(req.command),moving=req.command==='move_object';
-    const taskUpdate=req.command==='task_update',taskChanges=[];
+    const taskUpdate=req.command==='task_update',taskCreate=req.command==='task_create',taskChanges=[];
     const taskOrder=Object.keys(before.nodes);
-    if(taskUpdate||req.command==='tasks')await put('task-order.json',taskOrder);
+    if(taskUpdate||taskCreate||req.command==='tasks')await put('task-order.json',taskOrder);
     if(taskUpdate){
      const fields=before.nodes[req.args.taskId].taskFields;
      if(req.args.intervalMs!==undefined&&req.args.intervalMs!==configuredIntervalMs({interval:fields.interval.value,interval_unit:fields.interval_unit.value}))taskChanges.push(['interval','t#'+req.args.intervalMs+'ms']);
@@ -63,7 +65,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
      const inventory=residentTaskInventory(before,req.args,taskOrder);
      Object.assign(data,inventory,{configurationVersion:taskConfigurationVersion(inventory),configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
     }
-    if(organizing||taskUpdate||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
+    if(organizing||taskUpdate||taskCreate||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
@@ -74,8 +76,9 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
        if(taskUpdate)Object.assign(data,verifyTaskUpdate(before,before,req.args,taskOrder));
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:taskUpdate?'update-task-config':organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(taskUpdate){
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:taskCreate?'create-task':taskUpdate?'update-task-config':organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(taskCreate)await simulateTaskCreate(n,req,before,put,data);
+       else if(taskUpdate){
         for(const [field,value] of taskChanges){
          const event={field,nativeValue:value,status:'started'};
          await put('task-set-'+field+'-start.json',event);
@@ -177,6 +180,8 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         }
         const returned={requestHash:hash(req),callHash:hash(call),returned:true};if(n.fault!=='save-return-missing')await put('save-returned.json',returned);
         const newHash=digest(await fs.readFile(file)),first={state:structuredClone(n.state),dirtyBefore:false,dirtyAfter:false,diskHash:newHash},second=structuredClone(first);
+        if(taskCreate){first.taskContext=await readJson(path.join(req.directory,'task-context.json'));second.taskContext=structuredClone(first.taskContext);}
+        if(n.fault==='saved-controller')second.taskContext.controller.version='changed after save';
         if(n.fault==='save-dirty')second.dirtyAfter=true;
         if(n.fault==='save-missing-dirty')delete first.dirtyBefore;
         if(n.fault==='save-dirty-type')first.dirtyBefore=0;
@@ -186,6 +191,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         const receipt={scheme:SAVE_POLICY,requestHash:hash(req),callHash:hash(call),returnedHash:hash(returned),firstReadHash:hash(first),secondReadHash:hash(second),beforeDiskHash:req.diskHash,afterDiskHash:newHash,projectHandle:after.projectHandle,projectPath:after.projectPath,snapshot:hash(actual),scope:'all current unsaved project contents',reopened:false};
         if(n.fault!=='save-receipt-missing')await put('save-receipt.json',receipt);
         Object.assign(data,{snapshot:hash(actual),residentVersion:hash({dependencies:actual,diskHash:newHash}),diskHash:newHash,memoryModified:true,memoryEditsInSession:n.writes,persistedToProject:true,persistedToWorkingCopy:false,saved:true,saveCalls:1,saveReceipt:receipt});
+        if(taskCreate)data.savedDiskHash=newHash;
         if(n.onSaved)await n.onSaved(req,data);
        }
       }
@@ -304,6 +310,18 @@ test('resident dispatched path: raw TEMP spelling follows owned intent through t
  assert.equal(f.n.writes,2);assert.equal(f.n.launches,1);assert.equal(f.n.error,undefined);assert.equal(f.n.requests.length,6);
  assert.ok(f.n.requests.every(x=>x.projectPath===canonical));assert.notDeepEqual(await fs.readFile(f.file),original);
 });
+test('first startup intent remains bound to open while the next read has its own operation and sequence',async t=>{
+ const f=await fixture(t),before=await fs.readFile(path.join(f.n.intent.directory,'intent.json'));
+ const result=await f.read();assert.equal(result.status,'succeeded');
+ assert.deepEqual(f.n.requests.map(r=>[r.operationId,r.sequence]),[[f.opened.operationId,1],[result.operationId,2]]);
+ const intent=JSON.parse(before);
+ assert.equal(intent.firstRequest.operationId,f.opened.operationId);
+ for(const r of f.n.requests){
+  const op=await f.service.store.operation(r.operationId);
+  assert.equal(op.bridge.launchId,intent.launchId);assert.equal(op.bridge.pid,f.identity.pid);
+ }
+ assert.deepEqual(await fs.readFile(path.join(intent.directory,'intent.json')),before);
+});
 test('resident dispatched path: genuinely different file snapshot still freezes without writing',async t=>{
  const f=await fixture(t),other=path.join(f.root,'different.project');await fs.copyFile(f.file,other);
  assert.notEqual((await fs.stat(f.file)).ino,(await fs.stat(other)).ino);
@@ -312,7 +330,7 @@ test('resident dispatched path: genuinely different file snapshot still freezes 
  const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);
 });
 test('resident service: stale memory is zero-write rejection; later new read and explicit change supported',async t=>{const f=await fixture(t),r=await f.read();f.n.state.nodes[OBJ].implementation='x := 3;';assert.equal((await f.change(r,'stale')).status,'conflict');assert.equal(f.n.writes,0);assert.equal((await f.change(await f.read(),'new')).status,'succeeded');});
-test('resident service: unadapted save/create/copy/variables never use batch path',async t=>{const f=await fixture(t);for(const name of ['project_save','project_create','project_open_copy','variable_edit','task_create','library_catalog']){const r=await f.call(name,{...f.target,requestId:name});assert.equal(r.status,'unsupported',JSON.stringify(r));assert.equal(r.error.code,'RESIDENT_TOOL_NOT_ADAPTED');}assert.equal(f.n.requests.length,1);});
+test('resident service: unadapted save/create/copy/variables never use batch path',async t=>{const f=await fixture(t);for(const name of ['project_save','project_create','project_open_copy','variable_edit','task_call_append','library_catalog']){const r=await f.call(name,{...f.target,requestId:name});assert.equal(r.status,'unsupported',JSON.stringify(r));assert.equal(r.error.code,'RESIDENT_TOOL_NOT_ADAPTED');}assert.equal(f.n.requests.length,1);});
 test('resident same-path file replacement is blocked even with identical bytes',async t=>{const f=await fixture(t);await fs.rename(f.file,f.file+'.original');await fs.copyFile(f.file+'.original',f.file);const r=await f.read();assert.equal(r.error.code,'RESIDENT_FILE_REPLACED');assert.equal(f.n.requests.length,1);});
 for(const fault of ['wrong-path','saved','missing-completion','exit'])test('resident evidence failure freezes without retry: '+fault,async t=>{const f=await fixture(t);f.n.fault=fault;const r=await f.read();assert.equal(r.status,'unknown',JSON.stringify(r));const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);assert.equal(f.n.launches,1);});
 test('resident list independent result identity check',async t=>{const f=await fixture(t);f.n.fault='list-row';const r=await f.call('object_list',{...f.target,offset:0,limit:50});assert.equal(r.status,'unknown');});
@@ -587,10 +605,13 @@ for(const event of ['spawn-error','immediate-exit','close-without-exit'])test('r
   occupancy:async()=>{},probe:async()=>({state:'exited'}),spawn:(_e,_a,opt)=>{launches++;intentPath=opt.env.INOPRO_RESIDENT_REQUEST;const child=new EventEmitter();if(event!=='spawn-error')child.pid=23456;
    queueMicrotask(()=>{if(event==='spawn-error'){child.emit('error',Error('fixture spawn failure'));child.emit('close');}else if(event==='immediate-exit')child.emit('exit',23,null);else child.emit('close');});return child;}
  });
- const req={operationId:randomUUID(),requestId:'early',command:'inspect',projectPath:file,args:{}};
- await assert.rejects(channel.execute(req,path.join(root,'op'),async()=>{}));await channel.observe();assert.equal(launches,1);
+ const req={operationId:randomUUID(),requestId:'early',requestFingerprint:digest('early'),command:'inspect',projectPath:file,
+  args:{residentLeases:['service.lock','source.lock'].map(name=>({path:path.join(root,name),sha256:digest(name)}))}};
+ const starts=[];
+ await assert.rejects(channel.execute(req,path.join(root,'op'),async(pid,id)=>{starts.push([pid,id]);},await ownProcessIdentity()));await channel.observe();assert.equal(launches,1);
  const intent=await readJson(intentPath);if(event==='spawn-error'){for(let i=0;i<50&&!await readJson(path.join(intent.directory,'process-error.json'));i++)await new Promise(r=>setTimeout(r,2));assert.match((await readJson(path.join(intent.directory,'process-error.json'))).error.message,/fixture spawn failure/);}
  if(event==='immediate-exit')assert.equal((await readJson(path.join(intent.directory,'process-exit.json'))).code,23);
+ assert.deepEqual(starts,[[undefined,intent.launchId]]);
  await assert.rejects(channel.execute(req,path.join(root,'other'),async()=>{}));assert.equal(launches,1);
 });
 
@@ -716,6 +737,71 @@ function retainedLifecycle(f){
  return {life,events,errors,counts};
 }
 async function closedFixture(f,code=0,signal=null){f.n.running=false;f.n.child.emit('exit',code,signal);await f.channel.observe();}
+const taskConfigId='6a8b8732-dbc4-4e45-92a6-811a6a01a0fe',deviceId='bae96937-5e0e-48a6-8b2a-2ca00576a271';
+async function taskCreateFixture(t){
+ const archived=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
+ const rows=Object.values(archived.snapshots[1].dependencies.nodes),task=rows.find(n=>n.taskFields);
+ const f=await fixture(t,{prepareState(s){
+  for(const id of [deviceId,taskConfigId,task.objectId]){
+   const row=structuredClone(rows.find(n=>n.objectId===id));s.nodes[id]=row;
+   if(id!==deviceId)row.applicationId=APP;
+  }
+  const logic=structuredClone(rows.find(n=>n.objectId===rows.find(r=>r.objectId===task.applicationId).parentId));
+  s.nodes[logic.objectId]=logic;s.nodes[APP].parentId=logic.objectId;s.nodes[APP].path=[...logic.path,'Application'];
+  s.nodes[OBJ].path=[...s.nodes[APP].path,'Logic'];
+  s.nodes[taskConfigId].parentId=APP;s.nodes[task.objectId].calls=[['Logic','保留备注'],['Logic','']];
+ }});
+ const q=await f.call('task_inspect',f.target),program=await f.read();
+ assert.equal(q.status,'succeeded',JSON.stringify(q));assert.equal(program.status,'succeeded',JSON.stringify(program));
+ return {f,args:{...f.target,name:'CycleProof058',requestId:'create-task-once',intervalMs:50,taskConfigurationId:taskConfigId,
+  expectedTaskVersion:q.data.configurationVersion,expectedDiskHash:q.data.diskHash,programId:OBJ,expectedProgramHash:program.data.contentHash}};
+}
+async function simulateTaskCreate(n,req,before,put,data){
+ const a=req.args,s=n.state,config=s.nodes[a.taskConfigurationId],p=residentObject(s,a.programId,APP);
+ const controller={type:4102,id:'10f4 0002',version:'3.5.11.11'},id=randomUUID(),cid=randomUUID();
+ await put('task-context.json',{configurationId:a.taskConfigurationId,deviceId,controller:{...controller,...(n.fault==='controller'?{version:'other'}:{})}});
+ const added=structuredClone(Object.values(s.nodes).find(row=>row.taskFields));
+ Object.assign(added,{objectId:id,parentId:a.taskConfigurationId,path:[...config.path,a.name],calls:[]});
+ added.taskFields.priority.value='7';s.nodes[id]=added;
+ await put('factory.json',{objectId:n.fault==='factory-id'?a.programId:id,state:structuredClone(s)});
+ added.taskFields.interval.value='t#'+a.intervalMs+'ms';
+ if(n.fault==='factory-default')added.watchdog.enabled.value=!added.watchdog.enabled.value;
+ await put('task-period.json',structuredClone(s));
+ const label=p.path.at(-1);
+ added.calls=[[label,'']];s.nodes[cid]={objectId:cid,parentId:id,applicationId:APP,nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',path:[...added.path,label],declaration:null,implementation:null,embeddedObjectTypes:[]};
+ if(n.fault==='extra-node'){const extra=randomUUID();s.nodes[extra]={...s.nodes[cid],objectId:extra};}
+ await put('task-bound-order.json',Object.keys(s.nodes));
+ await put('task-bound-context.json',{configurationId:a.taskConfigurationId,deviceId,controller:{...controller,...(n.fault==='bound-controller'?{version:'changed after bind'}:{})}});
+ const prior=residentTaskInventory(before,a,Object.keys(before.nodes)),after=residentTaskInventory(s,a,Object.keys(s.nodes)),v=taskConfigurationVersion(after);
+ Object.assign(data,{projectId:a.projectId,taskConfigurationId:a.taskConfigurationId,taskConfigurationPath:config.path,taskId:id,
+  program:{objectId:p.objectId,applicationId:APP,path:p.path,contentHash:p.contentHash},controller,
+  before:prior,after,task:after.tasks.find(row=>row.taskId===id),calls:[{order:0,applicationId:APP,programId:p.objectId,raw:[label,'']}],
+  created:true,intervalMs:a.intervalMs,configurationVersion:v,taskConfigurationVersion:v,configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
+}
+test('resident task create: single saved first call, status, fresh task inventory and normal EOF',async t=>{
+ const {f,args}=await taskCreateFixture(t),before=structuredClone(f.n.state),result=await f.call('task_create',schemas.task_create.parse(args));
+ assert.equal(result.status,'succeeded',JSON.stringify(result));outputSchemas.task_create.parse(result);
+ assert.equal(Object.hasOwn(result.data,'reopened'),false);
+ const ipc=path.join(f.config.dataDir,'ipc',result.operationId),native=await readJson(path.join(ipc,'result.json'));
+ assert.equal(native.data.reopened,false);
+ assert.equal((await readJson(path.join(ipc,'completed.json'))).resultHash,hash(native));
+ assert.equal(result.data.saveCalls,1);assert.equal(result.data.task.rawFields.priority,'7');
+ assert.deepEqual(result.data.calls,[{order:0,programId:OBJ,applicationId:APP,raw:['Logic','']}]);
+ assert.deepEqual((await f.service.call('operation_status',{operationId:result.operationId})).data,result.data);
+ assert.equal((await f.call('task_create',args)).operationId,result.operationId);
+ const last=await f.call('task_inspect',f.target);assert.equal(last.data.configurationVersion,result.data.configurationVersion);
+ for(const [id,row] of Object.entries(before.nodes))assert.deepEqual(f.n.state.nodes[id],row);
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,1);
+ await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
+ assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,5);
+});
+for(const fault of ['controller','bound-controller','saved-controller','factory-id','extra-node','factory-default','save-receipt-missing']){
+ test('resident task create rejects '+fault,async t=>{
+  const {f,args}=await taskCreateFixture(t);f.n.fault=fault;
+  const r=await f.call('task_create',args);assert.equal(r.status,'unknown',JSON.stringify(r));
+  assert.equal(f.n.saves,['save-receipt-missing','saved-controller'].includes(fault)?1:0);
+ });
+}
 async function existingTaskFixture(t){
  const f=await fixture(t);
  const archived=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
@@ -1076,7 +1162,7 @@ for(const stage of ['accepted','project-bound','native-start-bound'])test('statu
   const reached=barrier(),resume=barrier();
   if(stage==='accepted'){const execute=service.execute.bind(service);service.execute=async(...a)=>{reached.release();await resume.promise;return execute(...a);};}
   if(stage==='project-bound'){const bridge=service.residentBridge.bind(service);service.residentBridge=async(...a)=>{reached.release();await resume.promise;return bridge(...a);};}
-  if(stage==='native-start-bound'){const execute=service.adapter.executeResident.bind(service.adapter);service.adapter.executeResident=(req,dir,start)=>execute(req,dir,async(...a)=>{await start(...a);reached.release();await resume.promise;});}
+  if(stage==='native-start-bound'){const execute=service.adapter.executeResident.bind(service.adapter);service.adapter.executeResident=(req,dir,start,owner)=>execute(req,dir,async(pid,id)=>{await start(pid,id);if(pid!==undefined){reached.release();await resume.promise;}},owner);}
   await reached.promise;
   const operations=service.store.operations.bind(service.store);let once=true;
   service.store.operations=async()=>{const rows=await operations();if(once){once=false;resume.release();await opening;}return rows;};
@@ -1116,9 +1202,9 @@ for(const foreign of [false,true])test('CLI overlap: open publishes process iden
  let status,running;
  const f=await fixture(t,{onOpening:async({service})=>{
   const before=barrier(),start=barrier(),published=barrier(),finish=barrier(),execute=service.adapter.executeResident.bind(service.adapter);
-  service.adapter.executeResident=async(q,dir,onStart)=>{
+  service.adapter.executeResident=async(q,dir,onStart,owner)=>{
    before.release();await start.promise;
-   return execute(q,dir,async(...args)=>{await onStart(...args);published.release();await finish.promise;});
+   return execute(q,dir,async(pid,id)=>{await onStart(pid,id);if(pid!==undefined){published.release();await finish.promise;}},owner);
   };
   await before.promise;recordStatusDifference(service,t);
   const list=service.store.operations.bind(service.store);let capture=true;
@@ -1900,8 +1986,8 @@ for(const issue of ['changed hash','changed file identity','new autosave'])test(
  if(issue==='new autosave')await fs.writeFile(file,'temporary fixture recovery');
  else if(issue==='changed hash')guard.expectedDiskHash='0'.repeat(64);else guard.expectedFileIdentity='different';
  try{
-  const req={operationId:randomUUID(),command:'inspect',projectPath:original.projectPath,args:original.args,fileGuard:guard};
-  await assert.rejects(channel.execute(req, f.service.store.file('ipc/'+req.operationId),async()=>{}),e=>e.code===(issue==='new autosave'?'RESIDENT_RECONNECT_UNSUPPORTED':'PROJECT_FILE_CHANGED'));
+  const req={operationId:randomUUID(),requestId:'guarded-open',requestFingerprint:digest('guarded-open'),command:'inspect',projectPath:original.projectPath,args:original.args,fileGuard:guard};
+  await assert.rejects(channel.execute(req, f.service.store.file('ipc/'+req.operationId),async()=>{},await ownProcessIdentity()),e=>e.code===(issue==='new autosave'?'RESIDENT_RECONNECT_UNSUPPORTED':'PROJECT_FILE_CHANGED'));
   assert.equal(await readJson(path.join(f.n.intent.directory,'request-1.json')),undefined);assert.equal(f.n.requests.length,1);
  }finally{if(channel.owned()){f.n.child.emit('exit',0,null);await channel.observe();}}
 });

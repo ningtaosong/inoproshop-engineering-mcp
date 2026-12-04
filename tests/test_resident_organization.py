@@ -70,6 +70,7 @@ class OrganizationCases(unittest.TestCase):
         self.assertEqual(b['readOrigin']['inventoryOperationId'],a['readOrigin']['inventoryOperationId'])
         self.assertEqual([n['objectId'] for n in b['nodes']],[MID,PROP])
         self.assertEqual(self.captures,1)
+        self.assertEqual(self.page(999,expectedVersion=a['version'])['status'],'conflict')
         self.assertEqual(self.page(2,cap=10,expectedVersion=a['version'])['status'],'conflict')
         truncated=self.page(cap=2)['data']
         self.assertTrue(truncated['scope']['truncated']);self.assertEqual(truncated['organizationVersions'],{})

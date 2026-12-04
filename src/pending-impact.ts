@@ -179,12 +179,15 @@ async function scoped(store:Store,op:Operation,projects:Session[],context:Pendin
  return {operationId:op.operationId,requestId:op.requestId,scope:'project',reason:'original processes ended; outcome remains unknown',projectId:creating?c!.projectId:s!.projectId,files,...(creating?{basis:'creation-publication-chain-v1; current file identities; historical IDs only when recorded'}:residentBasis?{basis:residentBasis}:{}),...(earlyProof?{earlyProof,continuedBy}:{})};
 }
 export async function assessPending(store:Store,context:PendingContext={}) {
+ await maintenanceGuard();
+ return readPendingEvidence(store,context);
+}
+async function readPendingEvidence(store:Store,context:PendingContext){
  const originals=new Map<string,Buffer>();
  try{return await assessPendingRecords(store,context,originals);}
  finally{originals.clear();}
 }
 async function assessPendingRecords(store:Store,context:PendingContext,originals:Map<string,Buffer>) {
- await maintenanceGuard();
  const registry=await store.registry(),operations=await store.operations({phase:'capture',originals}),isolation=await isolationState(store);
  const readOperations:ReadPendingOperations=(launchId,priorSession,includeNonresident)=>{
   // A closed-session proof also needs its anchor and members that claim a different launch.
@@ -222,6 +225,18 @@ async function assessPendingRecords(store:Store,context:PendingContext,originals
  if(canonical(await isolationState(store))!==canonical(isolation))fail('isolation changed during assessment');
  for(const recheck of rechecks)await recheck(latest);
  return {registry,operations,isolation,impacts,globalFrozen:impacts.some(i=>i.scope==='global')};
+}
+
+// Also used during the isolation commit's exclusive recheck. This evidence
+// cannot authorize dispatch and always assesses every unresolved operation.
+export async function disjointBootstrapScopes(store:Store,op:Operation,target:File) {
+ const {impacts}=await readPendingEvidence(store,{});
+ const global=impacts.filter(i=>i.scope==='global');
+ if(global.length!==1||global[0].operationId!==op.operationId)fail('Expected the selected bootstrap failure to be the only global impact');
+ const others=impacts.filter(i=>i.scope==='project');
+ if(others.some(i=>!i.projectId||i.projectId===op.project!.projectId||!i.files.length||
+   i.files.some(f=>!f.realPath||!f.fileId||same(f,target))))fail('An unresolved project overlaps the bootstrap target or lacks file identity');
+ return others.sort((a,b)=>a.operationId.localeCompare(b.operationId));
 }
 export async function targetFiles(paths:string[]) {
  const out:File[]=[];
