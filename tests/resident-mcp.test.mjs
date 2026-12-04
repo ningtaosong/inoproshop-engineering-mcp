@@ -12,6 +12,7 @@ import {nativeInventoryResult} from '../dist/queries.js';
 import {toolOutput} from '../dist/native-output.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
+import {ownProcessIdentity} from '../dist/lease-process.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
 import {verifyClosedResident,verifyHistoricalClosedResident,sameClosedResidentProof,closedApplicationBinding} from '../dist/resident-reopen.js';
 import {EngineeringService} from '../dist/service.js';import {canonical,digest,readJson} from '../dist/storage.js';import {exclusiveJson} from '../dist/exit-journal.js';import {DomainError,schemas,outputSchemas,VERSION} from '../dist/contracts.js';
@@ -309,6 +310,18 @@ test('resident dispatched path: raw TEMP spelling follows owned intent through t
  assert.equal(f.n.writes,2);assert.equal(f.n.launches,1);assert.equal(f.n.error,undefined);assert.equal(f.n.requests.length,6);
  assert.ok(f.n.requests.every(x=>x.projectPath===canonical));assert.notDeepEqual(await fs.readFile(f.file),original);
 });
+test('first startup intent remains bound to open while the next read has its own operation and sequence',async t=>{
+ const f=await fixture(t),before=await fs.readFile(path.join(f.n.intent.directory,'intent.json'));
+ const result=await f.read();assert.equal(result.status,'succeeded');
+ assert.deepEqual(f.n.requests.map(r=>[r.operationId,r.sequence]),[[f.opened.operationId,1],[result.operationId,2]]);
+ const intent=JSON.parse(before);
+ assert.equal(intent.firstRequest.operationId,f.opened.operationId);
+ for(const r of f.n.requests){
+  const op=await f.service.store.operation(r.operationId);
+  assert.equal(op.bridge.launchId,intent.launchId);assert.equal(op.bridge.pid,f.identity.pid);
+ }
+ assert.deepEqual(await fs.readFile(path.join(intent.directory,'intent.json')),before);
+});
 test('resident dispatched path: genuinely different file snapshot still freezes without writing',async t=>{
  const f=await fixture(t),other=path.join(f.root,'different.project');await fs.copyFile(f.file,other);
  assert.notEqual((await fs.stat(f.file)).ino,(await fs.stat(other)).ino);
@@ -592,10 +605,13 @@ for(const event of ['spawn-error','immediate-exit','close-without-exit'])test('r
   occupancy:async()=>{},probe:async()=>({state:'exited'}),spawn:(_e,_a,opt)=>{launches++;intentPath=opt.env.INOPRO_RESIDENT_REQUEST;const child=new EventEmitter();if(event!=='spawn-error')child.pid=23456;
    queueMicrotask(()=>{if(event==='spawn-error'){child.emit('error',Error('fixture spawn failure'));child.emit('close');}else if(event==='immediate-exit')child.emit('exit',23,null);else child.emit('close');});return child;}
  });
- const req={operationId:randomUUID(),requestId:'early',command:'inspect',projectPath:file,args:{}};
- await assert.rejects(channel.execute(req,path.join(root,'op'),async()=>{}));await channel.observe();assert.equal(launches,1);
+ const req={operationId:randomUUID(),requestId:'early',requestFingerprint:digest('early'),command:'inspect',projectPath:file,
+  args:{residentLeases:['service.lock','source.lock'].map(name=>({path:path.join(root,name),sha256:digest(name)}))}};
+ const starts=[];
+ await assert.rejects(channel.execute(req,path.join(root,'op'),async(pid,id)=>{starts.push([pid,id]);},await ownProcessIdentity()));await channel.observe();assert.equal(launches,1);
  const intent=await readJson(intentPath);if(event==='spawn-error'){for(let i=0;i<50&&!await readJson(path.join(intent.directory,'process-error.json'));i++)await new Promise(r=>setTimeout(r,2));assert.match((await readJson(path.join(intent.directory,'process-error.json'))).error.message,/fixture spawn failure/);}
  if(event==='immediate-exit')assert.equal((await readJson(path.join(intent.directory,'process-exit.json'))).code,23);
+ assert.deepEqual(starts,[[undefined,intent.launchId]]);
  await assert.rejects(channel.execute(req,path.join(root,'other'),async()=>{}));assert.equal(launches,1);
 });
 
@@ -1146,7 +1162,7 @@ for(const stage of ['accepted','project-bound','native-start-bound'])test('statu
   const reached=barrier(),resume=barrier();
   if(stage==='accepted'){const execute=service.execute.bind(service);service.execute=async(...a)=>{reached.release();await resume.promise;return execute(...a);};}
   if(stage==='project-bound'){const bridge=service.residentBridge.bind(service);service.residentBridge=async(...a)=>{reached.release();await resume.promise;return bridge(...a);};}
-  if(stage==='native-start-bound'){const execute=service.adapter.executeResident.bind(service.adapter);service.adapter.executeResident=(req,dir,start)=>execute(req,dir,async(...a)=>{await start(...a);reached.release();await resume.promise;});}
+  if(stage==='native-start-bound'){const execute=service.adapter.executeResident.bind(service.adapter);service.adapter.executeResident=(req,dir,start,owner)=>execute(req,dir,async(pid,id)=>{await start(pid,id);if(pid!==undefined){reached.release();await resume.promise;}},owner);}
   await reached.promise;
   const operations=service.store.operations.bind(service.store);let once=true;
   service.store.operations=async()=>{const rows=await operations();if(once){once=false;resume.release();await opening;}return rows;};
@@ -1186,9 +1202,9 @@ for(const foreign of [false,true])test('CLI overlap: open publishes process iden
  let status,running;
  const f=await fixture(t,{onOpening:async({service})=>{
   const before=barrier(),start=barrier(),published=barrier(),finish=barrier(),execute=service.adapter.executeResident.bind(service.adapter);
-  service.adapter.executeResident=async(q,dir,onStart)=>{
+  service.adapter.executeResident=async(q,dir,onStart,owner)=>{
    before.release();await start.promise;
-   return execute(q,dir,async(...args)=>{await onStart(...args);published.release();await finish.promise;});
+   return execute(q,dir,async(pid,id)=>{await onStart(pid,id);if(pid!==undefined){published.release();await finish.promise;}},owner);
   };
   await before.promise;recordStatusDifference(service,t);
   const list=service.store.operations.bind(service.store);let capture=true;
@@ -1970,8 +1986,8 @@ for(const issue of ['changed hash','changed file identity','new autosave'])test(
  if(issue==='new autosave')await fs.writeFile(file,'temporary fixture recovery');
  else if(issue==='changed hash')guard.expectedDiskHash='0'.repeat(64);else guard.expectedFileIdentity='different';
  try{
-  const req={operationId:randomUUID(),command:'inspect',projectPath:original.projectPath,args:original.args,fileGuard:guard};
-  await assert.rejects(channel.execute(req, f.service.store.file('ipc/'+req.operationId),async()=>{}),e=>e.code===(issue==='new autosave'?'RESIDENT_RECONNECT_UNSUPPORTED':'PROJECT_FILE_CHANGED'));
+  const req={operationId:randomUUID(),requestId:'guarded-open',requestFingerprint:digest('guarded-open'),command:'inspect',projectPath:original.projectPath,args:original.args,fileGuard:guard};
+  await assert.rejects(channel.execute(req, f.service.store.file('ipc/'+req.operationId),async()=>{},await ownProcessIdentity()),e=>e.code===(issue==='new autosave'?'RESIDENT_RECONNECT_UNSUPPORTED':'PROJECT_FILE_CHANGED'));
   assert.equal(await readJson(path.join(f.n.intent.directory,'request-1.json')),undefined);assert.equal(f.n.requests.length,1);
  }finally{if(channel.owned()){f.n.child.emit('exit',0,null);await channel.observe();}}
 });

@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {probeProcess,type ProcessProbe} from './lease-process.js';
+import {probeProcess,type ProcessIdentity,type ProcessProbe} from './lease-process.js';
 import {publishProcessEvidence,exitVerdict,evidenceFileHash,type ExecutionBinding,type ProcessStartEvidence,type ExitObservation,type EvidenceWriter} from './process-exit.js';
 import { spawn } from 'node:child_process';
 import {NORMAL_CLOSE_GUID,normalCloseHashes,normalCloseVerdict} from './normal-close.js';
@@ -27,12 +27,13 @@ export function configuration(env = process.env): Config {
   };
 }
 export type PromptStage = 'initial-open' | 'reopen';
+export type ResidentStart = (pid:number|undefined,launchId:string)=>Promise<void>;
 export interface BridgeRequest { operationId: string; requestId?:string; requestFingerprint?:string; command: string; projectPath: string; args: any; fileGuard?:{mode:'direct';expectedDiskHash:string;expectedFileIdentity?:string}; promptPolicy?:'library-info-open-stages-v2'; promptStages?:PromptStage[]; }
 export interface Adapter {
   execute(request: BridgeRequest, directory: string, onStart: (pid:number,evidence?:ProcessStartEvidence)=>Promise<void>): Promise<Reply>;
   reconcile(directory: string,expected?:ExecutionBinding & {launchId?:string}): Promise<Reply | undefined>;
   waitForObservations?():Promise<void>;
-  executeResident?(request:BridgeRequest,directory:string,onStart:(pid:number,launchId:string)=>Promise<void>):Promise<Reply>;
+  executeResident?(request:BridgeRequest,directory:string,onStart:ResidentStart,owner:ProcessIdentity|undefined):Promise<Reply>;
   residentOwned?():boolean;
   assertResidentRelease?():Promise<void>;
 }
@@ -40,8 +41,8 @@ export class IdeAdapter implements Adapter {
   private resident?:ResidentChannel;
   residentOwned(){return this.resident?.owned()??false;}
   async assertResidentRelease(){await this.resident?.assertReleaseReady();}
-  executeResident(request:BridgeRequest,directory:string,onStart:(pid:number,launchId:string)=>Promise<void>){
-    return (this.resident??=new ResidentChannel(this.config,ROOT)).execute(request,directory,onStart);
+  executeResident(request:BridgeRequest,directory:string,onStart:ResidentStart,owner:ProcessIdentity|undefined){
+    return (this.resident??=new ResidentChannel(this.config,ROOT)).execute(request,directory,onStart,owner);
   }
   private pending=new Set<Promise<unknown>>();
   private observationFailures=new Map<string,any>();

@@ -609,7 +609,11 @@ export class EngineeringService {
     const binding=residentSaveCommands.has(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
-    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,...(savedReopen?{fileGuard:savedReopen}:{}),args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
+    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,...(savedReopen?{fileGuard:savedReopen}:{}),args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{
+      op.bridge!.launchId=launchId;
+      if(pid!==undefined)op.bridge!.pid=pid;
+      await this.publishProgress(op);
+    },op.ownerIdentity);
     if(binding&&raw.status==='succeeded'){
       await this.store.acquire(s.sourcePath);await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
       await this.guardPending(op.tool,op.args,op.operationId,s);

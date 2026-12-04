@@ -6,8 +6,8 @@ import {randomUUID} from 'node:crypto';
 import {DomainError,replySchema,pouHeader,pouHeaderParts,declarationMatches,declarationCode,methodHeader,methodDeclarationMatches,propertyHeader,getterDeclarationMatches,type Reply} from './contracts.js';
 import {digest,codeHash,pathKey,readJson} from './storage.js';
 import {exclusiveJson,errorDetails} from './exit-journal.js';
-import {probeProcess,sameProcess,type ProcessIdentity,type ProcessProbe} from './lease-process.js';
-import type {BridgeRequest,Config} from './adapter.js';
+import {probeProcess,sameProcess,validProcessIdentity,type ProcessIdentity,type ProcessProbe} from './lease-process.js';
+import type {BridgeRequest,Config,ResidentStart} from './adapter.js';
 import {verifyResidentBuild} from './resident-build.js';
 import {residentDisk,guardSavedFileReopen} from './resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization,verifyWrittenState,verifyAutomaticSave} from './resident-save.js';
@@ -269,7 +269,10 @@ export class ResidentChannel {
   if(this.exited||p.state!=='running'||!sameProcess(p.identity,this.identity))throw new DomainError('unknown','RESIDENT_INSTANCE_CHANGED','原IDE创建身份或运行状态不符');
  }
  private async wait(file:string,deadline:number,tick?:()=>Promise<void>){for(;;){await this.live();const fail=await readJson(path.join(this.root!,'first-error.json'));if(fail)throw new DomainError('unknown','RESIDENT_NATIVE_ERROR',JSON.stringify(fail));const value=await readJson(file);if(value)return value;if(tick)await tick();if(await readJson(path.join(this.root!,'receiver-stopped.json')))throw new DomainError('unknown','RESIDENT_RECEIVER_STOPPED','原接收器已停止，保留现场');if(Date.now()>=deadline)throw new DomainError('unknown','RESIDENT_TIMEOUT','本次请求超时，停止派发；不关闭或重放');await new Promise(r=>setTimeout(r,50));}}
- private async launch(project:string){
+ private async launch(request:BridgeRequest,onStart:ResidentStart,ownerIdentity:ProcessIdentity|undefined){
+  const {projectPath:project,operationId,requestId,requestFingerprint}=request;
+  const leases=request.args.residentLeases;
+  if(!ownerIdentity||!requestId||!requestFingerprint||leases?.length!==2)throw Error('First resident request ownership is incomplete');
   if(this.config.noUI)throw new DomainError('unsupported','RESIDENT_REQUIRES_UI','此原生主线程入口需要UI宿主；不自动降级');
   if(this.hooks.occupancy)await this.hooks.occupancy();else {
    if(process.platform!=='win32')throw new DomainError('unsupported','RESIDENT_WINDOWS_ONLY','当前限定本机Windows原生接口');
@@ -279,8 +282,10 @@ export class ResidentChannel {
   const original=await fs.stat(project,{bigint:true});this.originalFileId=`${original.dev}:${original.ino}`;
   this.launchId=randomUUID();this.root=path.join(this.config.dataDir,'resident',this.launchId);this.project=project;await fs.mkdir(this.root,{recursive:true});
   const corePath=path.join(this.productRoot,'bridge','resident_core.py'),script=path.join(this.productRoot,'bridge','resident_host.py');
-  const intent={directory:this.root,projectPath:project,originalFileId:this.originalFileId,launchId:this.launchId,corePath,coreHash:digest(await fs.readFile(corePath)),scriptHash:digest(await fs.readFile(script)),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString()};
+  const intent={directory:this.root,projectPath:project,originalFileId:this.originalFileId,launchId:this.launchId,corePath,coreHash:digest(await fs.readFile(corePath)),scriptHash:digest(await fs.readFile(script)),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),
+   firstRequest:{operationId,requestId,requestFingerprint,ownerIdentity,leases}};
   const intentPath=path.join(this.root,'intent.json');await exclusiveJson(intentPath,intent);
+  await onStart(undefined,this.launchId);
   const option=(k:string,v:string)=>{if(/["\r\n]/.test(v))throw Error('Invalid launch path');return process.platform==='win32'?`--${k}="${v}"`:`--${k}=${v}`;};
   const out=await fs.open(path.join(this.root,'stdout.log'),'wx'),err=await fs.open(path.join(this.root,'stderr.log'),'wx');
   try{this.child=(this.hooks.spawn??spawn)(this.config.executable,[option('profile',this.config.profile),option('runscript',script)],{cwd:path.dirname(this.config.executable),shell:false,windowsHide:true,windowsVerbatimArguments:process.platform==='win32',env:{...process.env,INOPRO_RESIDENT_REQUEST:intentPath},stdio:['ignore',out.fd,err.fd]});}
@@ -301,17 +306,21 @@ export class ResidentChannel {
   const logs=await Promise.allSettled([out.close(),err.close()]);const logError=logs.find(r=>r.status==='rejected');
   if(logError?.status==='rejected'){const first=this.failure??logError.reason;this.failure??=first;try{await exclusiveJson(path.join(this.root!,'log-close-error.json'),{first:errorDetails(first),cleanup:errorDetails(logError.reason)});}catch{};throw first;}
   const observation=this.child.pid?await(this.hooks.probe??probeProcess)(this.child.pid):null;
-  if(observation?.state!=='running'||this.exited)throw new DomainError('unknown','RESIDENT_START_MISSING','原生进程创建身份不可确认');
+  if(observation?.state!=='running'||!validProcessIdentity(observation.identity,this.child.pid!)||this.exited)throw new DomainError('unknown','RESIDENT_START_MISSING','原生进程创建身份不可确认');
   this.identity=observation.identity;await exclusiveJson(path.join(this.root,'process-start.json'),{launchId:this.launchId,processIdentity:this.identity,entry:script,scriptHash:intent.scriptHash,coreHash:intent.coreHash});
+  await onStart(this.identity.pid,this.launchId);
   const ready=await this.wait(path.join(this.root,'ready.json'),Date.now()+this.config.timeoutMs);
   if(ready.launchId!==this.launchId||!equal(ready.processIdentity,{pid:this.identity.pid,startId:this.identity.startId})||ready.state?.startup!==false)throw Error('Native readiness binding differs');
  }
- async execute(request:BridgeRequest,directory:string,onStart:(pid:number,launchId:string)=>Promise<void>):Promise<Reply>{
+ async execute(request:BridgeRequest,directory:string,onStart:ResidentStart,ownerIdentity:ProcessIdentity|undefined):Promise<Reply>{
   if(this.busy)throw new DomainError('conflict','RESIDENT_BUSY','已有串行请求，不能并行派发');this.busy=true;
   try{
-   if(!this.child){if(request.command!=='inspect')throw new DomainError('conflict','RESIDENT_NOT_OPEN','需要本服务明确打开resident工程');await this.launch(request.projectPath);}
+   const first=!this.child;
+   if(first){if(request.command!=='inspect')throw new DomainError('conflict','RESIDENT_NOT_OPEN','需要本服务明确打开resident工程');await this.launch(request,onStart,ownerIdentity);}
    if(pathKey(request.projectPath)!==pathKey(this.project!))throw new DomainError('conflict','RESIDENT_PROJECT_SWITCH','当前工程仍保留，首版不切换工程');
-   await this.live();await onStart(this.identity!.pid,this.launchId!);await fs.mkdir(directory,{recursive:true});
+   await this.live();
+   if(!first)await onStart(this.identity!.pid,this.launchId!);
+   await fs.mkdir(directory,{recursive:true});
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
    if(request.fileGuard){
     if(fileIdentity!==request.fileGuard.expectedFileIdentity||diskHash!==request.fileGuard.expectedDiskHash)
