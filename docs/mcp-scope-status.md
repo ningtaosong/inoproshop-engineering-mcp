@@ -8,7 +8,7 @@
 
 ## 产品边界
 
-main 的 0.56.0 候选版已在两份独立工程中验证常驻结构分页、Application 直接根文件夹创建和 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 移动。文件夹内按原 GUID 读改了函数、Method 及 Property 的 Get/Set。同位置请求的原生移动与保存均为零次。DSH 的工程操作通过，状态查询有 17 次偏离指定的选择器。[对象组织范围与工程验收](resident-object-organize-0560.md)
+main 的 0.56.0 候选版已在两份独立工程中验证常驻结构分页、Application 直接根文件夹创建和 ST PROGRAM、FUNCTION、FUNCTION_BLOCK 移动。文件夹内按原 GUID 读改了函数、Method 及 Property 的 Get/Set。同位置请求的原生移动与保存均为零次。DSH 的工程操作通过，状态查询有 17 次偏离指定的选择器。DSH 日常 CLI 已接入 0.56.0，0.55.0 固定版可回退。[对象组织范围与工程验收](resident-object-organize-0560.md) · [日常入口](resident-object-organize-0560.md#日常入口与-cli-接入)
 
 自 0.55.0 起，根普通 ST 功能块支持[直接 PUBLIC DINT 可写属性创建及两侧源码编辑](resident-property-set-0550.md)，支持[直接 PUBLIC DINT 只读属性创建与 Get 编辑](resident-property-get-0541.md)，也支持[直接 PUBLIC 方法创建与修改](resident-method-0530.md)。Application 根 GVL、普通 STRUCT、普通 enum 及限定一维 DINT 数组可在常驻工程中创建并自动保存一次，编译须明确请求。[声明创建范围与验收](resident-declaration-create-0520.md) · [ST POU 创建](resident-pou-create-0510.md)
 
