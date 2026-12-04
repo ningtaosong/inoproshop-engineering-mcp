@@ -853,6 +853,13 @@ def task_bound_state(period,bound,oid,program):
     if bound!=expected:raise ValueError('First call binding or retained project state differs')
     return expected
 
+def created_task_result(before,after,task_id,args,program,controller,disk):
+    task=next(t for t in after['tasks'] if t['taskId']==task_id)
+    return dict(taskId=task_id,taskConfigurationId=args['taskConfigurationId'],created=True,
+        intervalMs=args['intervalMs'],before=before,task=task,program=program,controller=controller,
+        taskConfigurationPath=task['path'][:-1],savedDiskHash=disk,
+        calls=[dict(order=0,applicationId=program['applicationId'],programId=program['objectId'],raw=task['rawCalls'][0])])
+
 def task_patch(state,args,inventory):
     if args['expectedTaskVersion']!=task_version(inventory):raise Rejection('Task configuration version differs')
     node=state['nodes'].get(args['taskId'])
@@ -1084,6 +1091,29 @@ class ResidentSession(object):
     def __init__(self,adapter,disk_hash,publish,admission=lambda:None,authorize_save=None):
         self.adapter=adapter;self.disk_hash=disk_hash;self.publish=publish;self.admission=admission;self.poison=None;self.secondary=[];self.previous_disk=None;self.edits=0;self.authorize_save=authorize_save
         self.structure_state=None;self.structures={}
+
+    def read_structure_page(self,request,before,args,disk,data):
+        image=digest([before,disk])
+        if image!=self.structure_state:self.structures.clear();self.structure_state=image
+        prior=args.get('expectedVersion');offset=args['offset'];limit=args['limit']
+        if prior is not None:
+            if prior not in self.structures:raise Rejection('Previous structure page version is unavailable')
+            inventory,source_id=self.structures[prior]
+            if inventory['scope']['maxNodes']!=args['maxNodes']:raise Rejection('Structure inventory limit changed')
+            origin='recorded-inventory'
+        else:
+            if offset:raise Rejection('Expected original structure page version')
+            inventory=self.adapter.structure(before,args,disk);source_id=request['operationId'];origin='ide'
+            prior=digest(dict(tool='project_structure',inventory=inventory));self.structures[prior]=(inventory,source_id)
+        rows=inventory['nodes']
+        if offset>len(rows):raise Rejection('Page exceeds original inventory')
+        self.publish('structure.json',dict(inventory=inventory,inventoryOperationId=source_id))
+        page=rows[offset:offset+limit];end=offset+len(page);more=end<len(rows);scope=inventory['scope']
+        data.update(inventory)
+        data.update(nodes=page,version=prior,readOrigin=dict(kind=origin,inventoryOperationId=source_id),
+            page=dict(offset=offset,limit=limit,returned=len(page),retained=len(rows),nextOffset=end if more else None,
+                      hasMore=more,truncated=scope['truncated'],total=len(rows) if scope['treeComplete'] else None))
+
     def handle(self,request):
         if self.poison is not None:raise Conflict('Resident session frozen; no further dispatch')
         dispatched=False;save_attempts=0;before=None;phase='admission'
@@ -1115,26 +1145,7 @@ class ResidentSession(object):
                     configurationVersionScheme='task-configuration-v1',configurationOnly=True,runtimeObserved=False)
                 if command=='tasks':data.update(inventory)
             if command=='structure':
-                image=digest([before,disk])
-                if image!=self.structure_state:self.structures.clear();self.structure_state=image
-                prior=args.get('expectedVersion');offset=args['offset'];limit=args['limit']
-                if prior is not None:
-                    if prior not in self.structures:raise Rejection('Previous structure page version is unavailable')
-                    inventory,source_id=self.structures[prior]
-                    if inventory['scope']['maxNodes']!=args['maxNodes']:raise Rejection('Structure inventory limit changed')
-                    origin='recorded-inventory'
-                else:
-                    if offset:raise Rejection('Expected original structure page version')
-                    inventory=self.adapter.structure(before,args,disk);source_id=request['operationId'];origin='ide'
-                    prior=digest(dict(tool='project_structure',inventory=inventory));self.structures[prior]=(inventory,source_id)
-                rows=inventory['nodes']
-                if offset>len(rows):raise Rejection('Page exceeds original inventory')
-                self.publish('structure.json',dict(inventory=inventory,inventoryOperationId=source_id))
-                page=rows[offset:offset+limit];end=offset+len(page);more=end<len(rows);scope=inventory['scope']
-                data.update(inventory)
-                data.update(nodes=page,version=prior,readOrigin=dict(kind=origin,inventoryOperationId=source_id),
-                    page=dict(offset=offset,limit=limit,returned=len(page),retained=len(rows),nextOffset=end if more else None,
-                              hasMore=more,truncated=scope['truncated'],total=len(rows) if scope['treeComplete'] else None))
+                self.read_structure_page(request,before,args,disk,data)
             if command=='list':
                 rows=[];excluded=[]
                 for oid in sorted(before['nodes']):
@@ -1463,11 +1474,7 @@ class ResidentSession(object):
                         current_version=task_version(current_inventory)
                         result_object=dict(after=current_inventory,configurationVersion=current_version,taskConfigurationVersion=current_version)
                         if task_create:
-                            task=next(t for t in current_inventory['tasks'] if t['taskId']==oid)
-                            result_object.update(taskId=oid,taskConfigurationId=args['taskConfigurationId'],created=True,
-                                intervalMs=args['intervalMs'],before=inventory,task=task,program=program,controller=context['controller'],
-                                taskConfigurationPath=task['path'][:-1],savedDiskHash=disk,
-                                calls=[dict(order=0,applicationId=aid,programId=program['objectId'],raw=task['rawCalls'][0])])
+                            result_object.update(created_task_result(inventory,current_inventory,oid,args,program,context['controller'],disk))
                     else:result_object=organization_result(second['state'],args,oid,moving,True,prior_structure) if organizing else reader(second['state'],oid,aid)
                     data.update(result_object,snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
                     if creating:
