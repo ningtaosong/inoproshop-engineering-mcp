@@ -6,6 +6,7 @@ import {configuredIntervalMs,taskCallInventoryView,taskConfigurationVersion,vali
 const taskFields=['kind_of_task','priority','interval','interval_unit','event_pou_guid','event','external_event','core_binding','parent_synchron_task'];
 const watchdogFields=['enabled','time','time_unit','sensitivity'];
 const taskType='98a2708a-9b18-4f31-82ed-a1465b24fa2d',pouType='6f9dac99-8de1-4efc-8465-68ac443b7d08';
+const taskCallType='413e2a7d-adb1-4d2c-be29-6ae6e4fab820';
 
 // Match worker.text (IronPython unicode). The typed original remains in every
 // checkpoint. In particular a Boolean false renders as "False", not "false".
@@ -76,6 +77,22 @@ export async function verifyTaskSetters(directory:string,actions:ReturnType<type
   }
 }
 
+function callNode(task:any,name:string,id:string){
+  return {objectId:id,parentId:task.objectId,applicationId:task.applicationId,path:[...task.path,name],
+    nativeTypeId:taskCallType,declaration:null,implementation:null,embeddedObjectTypes:[]};
+}
+
+function callLeaves(state:any,taskId:string){
+  const task=state.nodes[taskId],nodes=Object.values<any>(state.nodes);
+  const parents=new Set(nodes.map(n=>n.parentId));
+  const leaves=nodes.filter(n=>n.parentId===taskId&&n.nativeTypeId===taskCallType);
+  const byName=new Map(leaves.map(n=>[n.path.at(-1),n]));
+  if(byName.size!==leaves.length||canonical([...byName.keys()].sort())!==canonical(task.calls.map(([name]:string[])=>name).sort())||
+     leaves.some(n=>parents.has(n.objectId)||canonical(n)!==canonical(callNode(task,n.path.at(-1),n.objectId))))
+    throw Error('Expected one plain native leaf for each distinct call path');
+  return byName;
+}
+
 // Reconstruct the allowed changes from the typed factory defaults. The
 // factory and the first call have distinct native identities.
 export async function verifyTaskBinding(before:any,after:any,a:any,directory:string,creating:boolean){
@@ -122,13 +139,22 @@ export async function verifyTaskBinding(before:any,after:any,a:any,directory:str
     if(!taskCallInventoryView(prior)||cyclic.rawCalls.some(([name]:string[])=>
       !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(name)||name.split('.').at(-1)!.toLowerCase()===label.toLowerCase()))
       throw Error('Incomplete call inventory, unresolved name or existing target');
+    const priorLeaves=callLeaves(before,id),currentLeaves=callLeaves(after,id);
+    for(const [name,old] of priorLeaves){
+      if(Object.hasOwn(after.nodes,old.objectId))continue;
+      const current=currentLeaves.get(name);
+      if(!current||Object.hasOwn(before.nodes,current.objectId))
+        throw Error('Refreshed task call leaf has no unique original');
+      delete expected.nodes[old.objectId];
+      const newId=current.objectId;
+      expected.nodes[newId]={...old,objectId:newId};
+    }
   }
   const extra=Object.keys(after.nodes).filter(k=>!Object.hasOwn(expected.nodes,k));
   if(extra.length!==1)throw Error('Expected a single new call node');
   const callId=extra[0],task=expected.nodes[id],orderIndex=task.calls.length;
   task.calls.push([label,'']);
-  expected.nodes[callId]={objectId:callId,parentId:id,applicationId:aid,path:[...task.path,label],
-    nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',declaration:null,implementation:null,embeddedObjectTypes:[]};
+  expected.nodes[callId]=callNode(task,label,callId);
   if(!same(expected,after))throw Error('Appended call or preserved project state differs');
   const current=residentTaskInventory(after,a,boundOrder),version=taskConfigurationVersion(current);
   const result={projectId:a.projectId,applicationId:aid,taskId:id,taskConfigurationId:cfg,before:prior,after:current,

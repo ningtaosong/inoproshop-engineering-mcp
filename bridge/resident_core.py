@@ -833,9 +833,11 @@ def task_binding_target(state,args,inventory,creating):
         dict(objectId=program['objectId'],path=program['path']) not in inventory['programs']):raise Rejection('Expected unique current root ST PROGRAM')
     if not creating:
         if args['taskId'] not in cyclic:raise Rejection('Expected an existing native Cyclic task')
-        for call,comment in nodes[args['taskId']]['calls']:
+        task=nodes[args['taskId']]
+        for call,comment in task['calls']:
             if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z',call):raise Rejection('Existing call name cannot be resolved')
             if call.split('.')[-1].lower()==label:raise Rejection('Target PROGRAM already occurs in task')
+        task_call_leaves(state,task)
     return dict((k,program[k]) for k in ('objectId','applicationId','path','contentHash')),cyclic[0]
 
 def task_factory_state(before,factory,oid,args):
@@ -855,13 +857,44 @@ def task_period_state(factory,period,oid,cyclic_id,interval):
     if fields['interval']['kind']!='text' or fields['interval_unit']['value']!='ms' or expected!=period:
         raise ValueError('Task cycle or factory defaults changed unexpectedly')
 
+def task_call_node(task,name,oid):
+    return dict(objectId=oid,parentId=task['objectId'],applicationId=task['applicationId'],path=task['path']+[name],
+        nativeTypeId=TASK_CALL_TYPE,declaration=None,implementation=None,embeddedObjectTypes=[])
+
+def task_call_leaves(state,task):
+    nodes=state['nodes']
+    leaves=[n for n in nodes.values() if n['parentId']==task['objectId'] and n['nativeTypeId']==TASK_CALL_TYPE]
+    parents=set(n['parentId'] for n in nodes.values())
+    by_name=dict((n['path'][-1],n) for n in leaves)
+    if len(by_name)!=len(leaves) or sorted(by_name)!=sorted(row[0] for row in task['calls']):
+        raise Rejection('Expected one native call leaf for each distinct call path')
+    for n in leaves:
+        if n['objectId'] in parents or n!=task_call_node(task,n['path'][-1],n['objectId']):
+            raise Rejection('Task call proxy is not a plain native leaf')
+    return by_name
+
+def retained_call_ids(before,after,oid):
+    # The IDE can replace existing call leaves during pous.add. The ordered
+    # tuples, including comments, are compared separately in task_bound_state.
+    prior=task_call_leaves(before,before['nodes'][oid])
+    current=task_call_leaves(after,after['nodes'][oid])
+    nodes=dict(before['nodes'])
+    for name,old in prior.items():
+        key=old['objectId']
+        if key in after['nodes']:continue
+        if name not in current or current[name]['objectId'] in before['nodes']:
+            raise ValueError('Refreshed task call leaf has no unique original')
+        del nodes[key]
+        new=current[name]['objectId']
+        nodes[new]=dict(old,objectId=new)
+    return dict(before,nodes=nodes)
+
 def task_bound_state(period,bound,oid,program):
     new=set(bound['nodes'])-set(period['nodes'])
     if len(new)!=1:raise ValueError('Expected one native task-call node')
     call_id=new.pop();name=program['path'][-1]
     expected=copy.deepcopy(period);task=expected['nodes'][oid];task['calls'].append([name,''])
-    expected['nodes'][call_id]=dict(objectId=call_id,parentId=oid,applicationId=program['applicationId'],path=task['path']+[name],
-        nativeTypeId=TASK_CALL_TYPE,declaration=None,implementation=None,embeddedObjectTypes=[])
+    expected['nodes'][call_id]=task_call_node(task,name,call_id)
     if bound!=expected:raise ValueError('Appended call or retained project state differs')
     return expected
 
@@ -1433,7 +1466,7 @@ class ResidentSession(object):
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
                     if task_binding:
-                        expected=dependencies(task_bound_state(period if task_create else before,after,oid,program))
+                        expected=dependencies(task_bound_state(period if task_create else retained_call_ids(before,after,oid),after,oid,program))
                         observed_context=self.adapter.task_factory_context(after,args)
                         self.publish('task-bound-context.json',observed_context)
                         if observed_context!=context:raise ValueError('Task configuration or controller changed after binding')

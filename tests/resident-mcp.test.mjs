@@ -182,6 +182,11 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         const newHash=digest(await fs.readFile(file)),first={state:structuredClone(n.state),dirtyBefore:false,dirtyAfter:false,diskHash:newHash},second=structuredClone(first);
         if(taskCreate||taskAppend){first.taskContext=await readJson(path.join(req.directory,'task-context.json'));second.taskContext=structuredClone(first.taskContext);}
         if(n.fault==='saved-controller')second.taskContext.controller.version='changed after save';
+        if(n.fault==='saved-call-id'){
+         const nodes=second.state.nodes,leaf=Object.values(nodes).find(r=>r.parentId===req.args.taskId&&r.path.at(-1)==='Keep');
+         const id=randomUUID();
+         delete nodes[leaf.objectId];nodes[id]={...leaf,objectId:id};
+        }
         if(n.fault==='save-dirty')second.dirtyAfter=true;
         if(n.fault==='save-missing-dirty')delete first.dirtyBefore;
         if(n.fault==='save-dirty-type')first.dirtyBefore=0;
@@ -750,6 +755,9 @@ async function taskCreateFixture(t,append=false){
   s.nodes[logic.objectId]=logic;s.nodes[APP].parentId=logic.objectId;s.nodes[APP].path=[...logic.path,'Application'];
   s.nodes[OBJ].path=[...s.nodes[APP].path,'Logic'];
   s.nodes[taskConfigId].parentId=APP;s.nodes[task.objectId].calls=append?[['Keep','保留备注\r\n第二行'],['Application.Keep','None']]:[['Logic','保留备注'],['Logic','']];
+  if(append)for(const [label] of s.nodes[task.objectId].calls){
+   const id=randomUUID();s.nodes[id]={objectId:id,parentId:task.objectId,applicationId:APP,nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',path:[...s.nodes[task.objectId].path,label],declaration:null,implementation:null,embeddedObjectTypes:[]};
+  }
  }});
  const q=await f.call('task_inspect',f.target),program=await f.read();
  assert.equal(q.status,'succeeded',JSON.stringify(q));assert.equal(program.status,'succeeded',JSON.stringify(program));
@@ -772,6 +780,13 @@ async function simulateTaskBinding(n,req,before,put,data){
  }
  const added=s.nodes[id],index=added.calls.length;
  const label=p.path.at(-1);
+ if(!creating){
+  const old=Object.values(s.nodes).find(r=>r.parentId===id&&r.path.at(-1)==='Keep'),next=randomUUID();
+  delete s.nodes[old.objectId];s.nodes[next]={...old,objectId:next};
+  if(n.fault==='missing-leaf')delete s.nodes[next];
+  if(n.fault==='proxy-source')s.nodes[next].declaration='unexpected';
+  if(n.fault==='proxy-parent')s.nodes[next].parentId=APP;
+ }
  added.calls.push([label,'']);
  if(n.fault==='edited-comment')added.calls[0][1]='modified';
  if(n.fault==='reordered')added.calls.reverse();
@@ -827,11 +842,11 @@ test('resident task append: ordered remarks, one save, original status, deduplic
  await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
  assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,5);
 });
-for(const fault of ['edited-comment','reordered','extra-node','bound-controller','save-receipt-missing']){
+for(const fault of ['edited-comment','reordered','extra-node','missing-leaf','proxy-source','proxy-parent','bound-controller','save-receipt-missing','saved-call-id']){
  test('resident task append rejects '+fault,async t=>{
   const {f,args}=await taskCreateFixture(t,true);f.n.fault=fault;
   const r=await f.call('task_call_append',args);assert.equal(r.status,'unknown',JSON.stringify(r));
-  assert.equal(f.n.saves,fault==='save-receipt-missing'?1:0);
+  assert.equal(f.n.saves,['save-receipt-missing','saved-call-id'].includes(fault)?1:0);
  });
 }
 async function existingTaskFixture(t){
