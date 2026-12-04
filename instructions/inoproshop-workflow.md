@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.59.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.60.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
@@ -125,9 +125,9 @@ variable_inspect对精确Application的现有支持源码做声明解析，不�
 在指定 AM610 工程新建周期任务并调用一个已有根级 ST PROGRAM，用 task_create。用户只需说工程、任务名、毫秒周期和程序名。task_inspect 取当前 configurationVersion 和 diskHash；project_structure 取原生 task 的 parentId 作为任务配置 GUID；object_read 取 PROGRAM 定义的 objectId 和 contentHash，勿取同名 program-call 节点。常驻创建保留工厂默认优先级和看门狗，原路径自动保存一次并保持打开；批处理保存关闭重开。成功后真实编译、按保存版核对结果，再 task_inspect 读回新任务与原调用顺序。unknown 停止后续写入，保留原异常和动作进度。不连接 PLC，无需 project_compare。
 在已有 AM610 普通周期任务末尾追加一个已有根级 ST PROGRAM，用 task_call_append。用户只需给出工程、任务名、程序名。task_inspect 取 taskId、configurationVersion、diskHash；project_structure 取该 task 的 parentId，object_read 取 PROGRAM 定义的 objectId/contentHash。追加保留原调用的名称、注释及顺序，常驻核实后自动保存一次并保持打开，批处理保存重开。成功后显式编译（常驻为内存编译）并读回任务和版本；配置顺序不能视为实际运行。冲突或 unknown 停止，不重放、不替换、删除或重排，不默认比较或连接 PLC。
 
-替换已有 AM610 周期任务的一条 PROGRAM 调用时，用 task_call_replace。用户提供工程、任务、旧程序和新程序名。task_inspect 读取 taskId、configurationVersion、diskHash 及旧调用的 order 和完整 raw 元组（含原备注）。project_structure 取任务节点的 parentId，object_list 和 object_read 核实两个根级 PROGRAM 定义及哈希。旧调用须唯一，新程序尚未被该任务调用。成功后真实编译、按用户要求保存关闭重开；buildApplicable 为 false 时，对保存版复编。最终读回任务和适用版本。
+替换已有 AM610 周期任务的一条 PROGRAM 调用时，用 task_call_replace。用户提供工程、任务、旧程序和新程序名。task_inspect 读取 taskId、configurationVersion、diskHash 及旧调用的 order 和完整 raw 元组（含原备注）。project_structure 取任务节点的 parentId，object_list 和 object_read 核实两个根级 PROGRAM 定义及哈希。旧调用须唯一，新程序尚未被该任务调用。常驻自动保存原路径一次并保持打开，显式内存编译。批处理成功即保存关闭重开，buildApplicable 为 false 时复编。终读任务与版本。
 
-当 task_inspect 因非空备注将绑定列为 unresolved 时，保留该读数。仅当 coverageComplete、callsComplete 均为 true、枚举和解析读取失败为空，而且完整 raw 行名称唯一匹配、唯一候选的身份与同一 Application 根级 PROGRAM 的 object_read 一致时，可交由 task_call_replace 在原生句柄内精确复核。最终核对同时使用重开后的 programReads、原始行和对应定义；歧义或其他证据缺失时停止。
+当 task_inspect 因非空备注将绑定列为 unresolved 时，保留该读数。仅当 coverageComplete、callsComplete 均为 true、枚举和解析读取失败为空，而且完整 raw 行名称唯一匹配、唯一候选的身份与同一 Application 根级 PROGRAM 的 object_read 一致时，可交由 task_call_replace 在原生句柄内精确复核。终读原始行和对应定义，批处理另核重开后的 programReads；歧义或缺证即停。
 
 默认流程：指定工程和修改需求 → 必要读取定位 → 直接修改指定文件 → 真实编译 → 保存关闭重开 → 必要的保存版本复编 → 修改对象最终读回 → 简短报告。
 

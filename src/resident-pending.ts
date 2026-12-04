@@ -61,7 +61,7 @@ async function checkAppendFootprint(row:Operation,req:any,result:any,before:any,
     data.saved!==false||data.saveCalls!==0||data.saveOutcome!=='not-attempted'||data.closed!==false||data.reopened!==false||
     data.recoverableRejection!==false||!eq(data.secondaryErrors,[])||!eq(error,data.firstError)||error.dispatched!==true||error.phase!=='append-task-call')
   fail('unsaved append checkpoint, dispatch or failure evidence differs');
- verifyTaskBindingState(state,after.state,a,order,context,false);
+ verifyTaskBindingState(state,after.state,a,order,context,'task_call_append');
 }
 
 export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:ReadPendingOperations}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{

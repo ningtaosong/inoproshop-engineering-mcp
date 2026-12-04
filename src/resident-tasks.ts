@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {canonical,readJson} from './storage.js';
 import {residentObject} from './resident.js';
-import {configuredIntervalMs,taskCallInventoryView,taskConfigurationVersion,validateTaskPatch} from './task-config.js';
+import {configuredIntervalMs,taskCallInventoryView,taskConfigurationVersion,validateTaskPatch,validReplacement} from './task-config.js';
 
 const taskFields=['kind_of_task','priority','interval','interval_unit','event_pou_guid','event','external_event','core_binding','parent_synchron_task'];
 const watchdogFields=['enabled','time','time_unit','sensitivity'];
@@ -93,9 +93,18 @@ function callLeaves(state:any,taskId:string){
   return byName;
 }
 
-// Reconstruct the allowed changes from the typed factory defaults. The
-// factory and the first call have distinct native identities.
-export function verifyTaskBindingState(before:any,after:any,a:any,order:string[],context:any,creating:boolean,factory?:any,period?:any){
+function rootProgram(state:any,inventory:any,id:string,hash:string){
+  const p=residentObject(state,id,inventory.applicationId),label=p.path.at(-1).toLowerCase();
+  if(state.nodes[id].parentId!==inventory.applicationId||p.contentHash!==hash||
+     !inventory.programs.some((r:any)=>r.objectId===id)||Object.values<any>(state.nodes).filter(n=>n.nativeTypeId===pouType&&
+       n.applicationId===inventory.applicationId&&n.path.at(-1).toLowerCase()===label).length!==1)
+    throw Error('Expected a unique root ST PROGRAM with its current source hash');
+  return {objectId:id,applicationId:inventory.applicationId,path:p.path,contentHash:hash};
+}
+
+type TaskBinding='task_create'|'task_call_append'|'task_call_replace';
+export function verifyTaskBindingState(before:any,after:any,a:any,order:string[],context:any,command:TaskBinding,factory?:any,period?:any){
+  const creating=command==='task_create',replacing=command==='task_call_replace';
   const same=(x:unknown,y:unknown)=>canonical(x)===canonical(y);
   const prior=residentTaskInventory(before,a,order),aid=a.applicationId,cfg=a.taskConfigurationId;
   const nodes=Object.values<any>(before.nodes),appPath=prior.applicationPath,config=before.nodes[cfg];
@@ -104,19 +113,31 @@ export function verifyTaskBindingState(before:any,after:any,a:any,order:string[]
   if(configs.length!==1||configs[0]!==config||config.applicationId!==aid||!same(config.path.slice(0,-1),appPath)||
      devices.length!==1||before.nodes[before.nodes[aid].parentId].parentId!==devices[0].objectId||
      !same(before.nodes[before.nodes[aid].parentId].path,appPath.slice(0,-1))||
-     !same(context,{configurationId:cfg,deviceId:devices[0].objectId,controller:{type:4102,id:'10f4 0002',version:'3.5.11.11'}}))
+     !same(context,{configurationId:cfg,deviceId:devices[0].objectId,controller:{type:4102,id:'10f4 0002',version:'3.5.11.11'},...(replacing?{ideVersion:'1.9.1.6'}:{})}))
     throw Error('Native AM610 or root task configuration identity differs');
   if(!prior.coverageComplete||taskConfigurationVersion(prior)!==a.expectedTaskVersion||
      prior.tasks.some(t=>before.nodes[t.taskId].nativeTypeId!==taskType||before.nodes[t.taskId].parentId!==cfg||!same(t.path.slice(0,-1),config.path))||
      creating&&nodes.some(n=>n.parentId===cfg&&n.path.at(-1).toLowerCase()===a.name.toLowerCase()))throw Error('Task inventory, name or version differs');
   const cyclic=prior.tasks.find(t=>(creating||t.taskId===a.taskId)&&t.rawFields.kind_of_task==='Cyclic'&&before.nodes[t.taskId].taskFields.kind_of_task.kind==='enum');
-  const p=residentObject(before,a.programId,aid),label=p.path.at(-1);
-  if(!cyclic||before.nodes[p.objectId].parentId!==aid||p.contentHash!==a.expectedProgramHash||
-     !prior.programs.some(r=>r.objectId===p.objectId)||nodes.filter(n=>n.nativeTypeId===pouType&&n.applicationId===aid&&n.path.at(-1).toLowerCase()===label.toLowerCase()).length!==1)
-    throw Error('Cyclic source or unique root ST PROGRAM differs');
+  if(!cyclic)throw Error('Expected a native Cyclic task');
+  const p=rootProgram(before,prior,a.programId,a.expectedProgramHash),label=p.path.at(-1);
   const expected=structuredClone(before);
   let id:string;
-  if(creating){
+  if(replacing){
+    id=a.taskId;
+    const old=rootProgram(before,prior,a.oldProgramId,a.expectedOldProgramHash);
+    if(!validReplacement(prior,a,old,p))throw Error('Original call or replacement PROGRAM differs');
+    const priorLeaf=callLeaves(before,id).get(a.expectedCall[0]),currentLeaf=callLeaves(after,id).get(label);
+    if(!priorLeaf||!currentLeaf||(currentLeaf.objectId!==priorLeaf.objectId&&Object.hasOwn(before.nodes,currentLeaf.objectId)))
+      throw Error('Selected call leaf identity differs');
+    const row=[label,a.expectedCall[1]],orderIndex=a.expectedCallOrder;
+    const task=expected.nodes[id];
+    task.calls[orderIndex]=row;
+    delete expected.nodes[priorLeaf.objectId];
+    expected.nodes[currentLeaf.objectId]=callNode(task,label,currentLeaf.objectId);
+    if(!same(expected,after))throw Error('Replacement changed other calls or project state');
+    return {prior,aid,cfg,config,id,p,label,orderIndex,oldProgram:old};
+  }else if(creating){
     id=factory.objectId;
     const n=factory.state.nodes[id];
     if(!same(Object.keys(n).sort(),['applicationId','calls','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path','taskFields','watchdog'])||
@@ -156,15 +177,19 @@ export function verifyTaskBindingState(before:any,after:any,a:any,order:string[]
   return {prior,aid,cfg,config,id,p,label,orderIndex};
 }
 
-export async function verifyTaskBinding(before:any,after:any,a:any,directory:string,creating:boolean){
+export async function verifyTaskBinding(before:any,after:any,a:any,directory:string,command:TaskBinding){
+  const creating=command==='task_create';
   const [order,boundOrder,context,boundContext,factory,period]=await Promise.all(
     ['task-order','task-bound-order','task-context','task-bound-context',...(creating?['factory','task-period']:[])].map(n=>readJson(path.join(directory,n+'.json'))));
   if(canonical(context)!==canonical(boundContext))throw Error('Native AM610 or root task configuration identity differs');
-  const {prior,aid,cfg,config,id,p,label,orderIndex}=verifyTaskBindingState(before,after,a,order,context,creating,factory,period);
+  const {prior,aid,cfg,config,id,p,label,orderIndex,oldProgram}=verifyTaskBindingState(before,after,a,order,context,command,factory,period);
   const current=residentTaskInventory(after,a,boundOrder),version=taskConfigurationVersion(current);
   const result={projectId:a.projectId,applicationId:aid,taskId:id,taskConfigurationId:cfg,before:prior,after:current,
-    program:{objectId:p.objectId,applicationId:aid,path:p.path,contentHash:p.contentHash},controller:context.controller,taskConfigurationPath:config.path,
+    program:p,controller:context.controller,taskConfigurationPath:config.path,
     configurationVersion:version,taskConfigurationVersion:version,configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false};
+  if(oldProgram)return {...result,afterReplace:current,oldProgram,oldProgramEmbeddedObjectTypes:before.nodes[oldProgram.objectId].embeddedObjectTypes,
+    programEmbeddedObjectTypes:before.nodes[p.objectId].embeddedObjectTypes,
+    replacedCall:{order:orderIndex,oldProgramId:oldProgram.objectId,programId:p.objectId,previousRaw:a.expectedCall,raw:[label,a.expectedCall[1]]}};
   const call={order:orderIndex,programId:p.objectId,raw:[label,'']};
   return creating?{...result,created:true,intervalMs:a.intervalMs,task:current.tasks.find(t=>t.taskId===id),calls:[{...call,applicationId:aid}]}:
     {...result,afterAppend:current,appendedCall:call,programEmbeddedObjectTypes:before.nodes[p.objectId].embeddedObjectTypes};
