@@ -68,7 +68,7 @@ async function checkBoundDispatch(op:Operation,request:any,result:any,check:any,
     !equal(await read(path.join(root,`request-${request.sequence}.json`)),request)||check.diskHash!==(result.data.saved===true?result.data.diskHash:request.diskHash)||check.processState!=='running'||check.exitRequiredForRequest!==false)
   throw Error('Prior dispatch differs from its immutable request or original service verification');
 }
-function checkOwnership(row:any,ordinal:number,req:any,e:any,intent:any,state:any){
+export function checkOwnership(row:any,ordinal:number,req:any,e:any,intent:any,state:any){
  const projects=state.openedProjects,raw=row?.raw;
  if(row?.scheme!=='resident-public-ownership-v1'||row.ordinal!==ordinal||row.operationId!==req.operationId||row.requestId!==req.requestId||
     row.sequence!==req.sequence||row.launchId!==req.launchId||row.requestHash!==e.requestHash||!equal(row.processIdentity,e.processIdentity)||

@@ -95,9 +95,7 @@ function callLeaves(state:any,taskId:string){
 
 // Reconstruct the allowed changes from the typed factory defaults. The
 // factory and the first call have distinct native identities.
-export async function verifyTaskBinding(before:any,after:any,a:any,directory:string,creating:boolean){
-  const [order,boundOrder,context,boundContext]=await Promise.all(
-    ['task-order','task-bound-order','task-context','task-bound-context'].map(n=>readJson(path.join(directory,n+'.json'))));
+export function verifyTaskBindingState(before:any,after:any,a:any,order:string[],context:any,creating:boolean,factory?:any,period?:any){
   const same=(x:unknown,y:unknown)=>canonical(x)===canonical(y);
   const prior=residentTaskInventory(before,a,order),aid=a.applicationId,cfg=a.taskConfigurationId;
   const nodes=Object.values<any>(before.nodes),appPath=prior.applicationPath,config=before.nodes[cfg];
@@ -105,7 +103,7 @@ export async function verifyTaskBinding(before:any,after:any,a:any,directory:str
   const devices=nodes.filter(n=>n.nativeTypeId==='225bfe47-7336-4dbc-9419-4105a7c831fa'&&same([...n.path,'Plc Logic'],appPath.slice(0,-1)));
   if(configs.length!==1||configs[0]!==config||config.applicationId!==aid||!same(config.path.slice(0,-1),appPath)||
      devices.length!==1||before.nodes[before.nodes[aid].parentId].parentId!==devices[0].objectId||
-     !same(before.nodes[before.nodes[aid].parentId].path,appPath.slice(0,-1))||!same(context,boundContext)||
+     !same(before.nodes[before.nodes[aid].parentId].path,appPath.slice(0,-1))||
      !same(context,{configurationId:cfg,deviceId:devices[0].objectId,controller:{type:4102,id:'10f4 0002',version:'3.5.11.11'}}))
     throw Error('Native AM610 or root task configuration identity differs');
   if(!prior.coverageComplete||taskConfigurationVersion(prior)!==a.expectedTaskVersion||
@@ -119,7 +117,6 @@ export async function verifyTaskBinding(before:any,after:any,a:any,directory:str
   const expected=structuredClone(before);
   let id:string;
   if(creating){
-    const [factory,period]=await Promise.all(['factory','task-period'].map(n=>readJson(path.join(directory,n+'.json'))));
     id=factory.objectId;
     const n=factory.state.nodes[id];
     if(!same(Object.keys(n).sort(),['applicationId','calls','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path','taskFields','watchdog'])||
@@ -156,6 +153,14 @@ export async function verifyTaskBinding(before:any,after:any,a:any,directory:str
   task.calls.push([label,'']);
   expected.nodes[callId]=callNode(task,label,callId);
   if(!same(expected,after))throw Error('Appended call or preserved project state differs');
+  return {prior,aid,cfg,config,id,p,label,orderIndex};
+}
+
+export async function verifyTaskBinding(before:any,after:any,a:any,directory:string,creating:boolean){
+  const [order,boundOrder,context,boundContext,factory,period]=await Promise.all(
+    ['task-order','task-bound-order','task-context','task-bound-context',...(creating?['factory','task-period']:[])].map(n=>readJson(path.join(directory,n+'.json'))));
+  if(canonical(context)!==canonical(boundContext))throw Error('Native AM610 or root task configuration identity differs');
+  const {prior,aid,cfg,config,id,p,label,orderIndex}=verifyTaskBindingState(before,after,a,order,context,creating,factory,period);
   const current=residentTaskInventory(after,a,boundOrder),version=taskConfigurationVersion(current);
   const result={projectId:a.projectId,applicationId:aid,taskId:id,taskConfigurationId:cfg,before:prior,after:current,
     program:{objectId:p.objectId,applicationId:aid,path:p.path,contentHash:p.contentHash},controller:context.controller,taskConfigurationPath:config.path,

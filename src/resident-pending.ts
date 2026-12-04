@@ -8,9 +8,11 @@ import {canonical,digest,pathKey,type Store,type Operation,type Session} from '.
 import {fileIdentity,ownedProject} from './isolation.js';
 import {sameProcess,validProcessIdentity,type ProcessProbe} from './lease-process.js';
 import {replySchema} from './contracts.js';
-import {residentHash} from './resident.js';
+import {residentDependencies,residentHash,residentVersion,verifyResidentResult} from './resident.js';
+import {verifyTaskBindingState} from './resident-tasks.js';
+import {SAVE_POLICY} from './resident-save.js';
 import {earlyOpenCandidate,earlyOwnership,closedServiceShutdown,continuedEarlyOpen,type EarlyOpenProof,type ContinuedOpen} from './resident-early-open.js';
-import type {ReadPendingOperations} from './resident-reopen.js';
+import {checkOwnership,closedApplicationBinding,type ReadPendingOperations} from './resident-reopen.js';
 import {legacyEarlyCandidate,legacyEarlyOwnership} from './resident-legacy-early.js';
 
 const fail=(s:string):never=>{throw Error('Resident pending scope: '+s);};
@@ -18,6 +20,49 @@ const eq=(a:unknown,b:unknown)=>canonical(a)===canonical(b);
 const uuid=(v:any)=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v)&&!/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(v);
 const hash=(v:any)=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const commands:Record<string,string>={project_open:'inspect',object_list:'list',object_read:'read',code_apply_change:'change',project_build:'build'};
+const appendCommands:Record<string,string>={project_open:'inspect',task_inspect:'tasks',project_structure:'structure',object_read:'read',task_call_append:'task_call_append'};
+
+// A dispatched append may have changed memory and still have a complete,
+// single-project footprint. This evidence never establishes a saved edit.
+async function checkAppendFootprint(row:Operation,req:any,result:any,before:any,intent:any,identity:any,ipc:string,
+ names:string[],read:(p:string)=>Promise<any>){
+ const get=(name:string)=>read(path.join(ipc,name+'.json'));
+ const a=req.args,data=result.data,e=data.residentEvidence,write=req.command==='task_call_append';
+ const owners=write?4:1;
+ const originals=['request','request-entered','before','result','completed','service-verification'];
+ if(write)originals.push('task-order','task-context','checkpoint','predispatch','dispatch','after','first-error','saved-registration-before');
+ if(req.command==='tasks')originals.push('task-order');
+ if(req.command==='structure')originals.push('structure');
+ const state=before.state,deps=residentDependencies(state),version=residentVersion(deps,req.diskHash);
+ if(!eq(req.leases,intent.firstRequest.leases)||e.ownershipRecords?.length!==owners)fail('append launch leases or ownership count differs');
+ for(let i=0;i<owners;i++){
+  const name='ownership-'+String(i+1).padStart(4,'0'),owner=await get(name);
+  originals.push(name);
+  checkOwnership(owner,i+1,req,e,intent,state);
+  if(!eq(e.ownershipRecords[i],{name:name+'.json',sha256:residentHash(owner)})||
+     !eq(owner.attempts,{open:1,read:req.sequence+Math.max(0,i-1),replace:0,build:0}))fail('append ownership hash or attempts differ');
+ }
+ if(!eq(names,originals.map(n=>n+'.json').sort()))fail('append operation evidence missing or unexpected');
+ if(!write){
+  if(req.savePolicy!==undefined||req.initialDisk!==undefined||data.saved!==false||data.memoryModified!==false||data.memoryEditsInSession!==0||
+     data.snapshot!==residentHash(deps)||data.residentVersion!==version)fail('predecessor was not an unchanged read');
+  if(req.command==='tasks')await get('task-order');
+  if(req.command==='structure')await get('structure');
+  await verifyResidentResult(req,result,ipc,identity);
+  return;
+ }
+ const [checkpoint,pre,dispatch,after,error,registration,order,context]=await Promise.all(
+  ['checkpoint','predispatch','dispatch','after','first-error','saved-registration-before','task-order','task-context'].map(get));
+ if(req.savePolicy!==SAVE_POLICY||a.expectedDiskHash!==req.diskHash||a.expectedResidentVersion!==version||
+    req.initialDisk?.fileIdentity!==req.fileIdentity||req.initialDisk.diskHash!==req.diskHash||pathKey(req.initialDisk.realPath)!==pathKey(req.projectPath)||
+    !eq(registration.image,req.initialDisk)||registration.projectId!==a.projectId||registration.sessionId!==row.project?.sessionId||!eq(registration.leases,req.leases)||
+    !eq(checkpoint,{request:req,state,diskHash:req.diskHash,residentVersion:version})||!eq(pre,before)||after?.diskHash!==req.diskHash||
+    !eq(dispatch,{operationId:req.operationId,requestId:req.requestId,action:'append-task-call'})||
+    data.saved!==false||data.saveCalls!==0||data.saveOutcome!=='not-attempted'||data.closed!==false||data.reopened!==false||
+    data.recoverableRejection!==false||!eq(data.secondaryErrors,[])||!eq(error,data.firstError)||error.dispatched!==true||error.phase!=='append-task-call')
+  fail('unsaved append checkpoint, dispatch or failure evidence differs');
+ verifyTaskBindingState(state,after.state,a,order,context,false);
+}
 
 export async function residentPendingScope(store:Store,op:Operation,s:Session,projects:Session[],read:(p:string)=>Promise<any>,probe:ProcessProbe,context:{ancestors?:string[];proofOnly?:boolean;readOperations?:ReadPendingOperations}={}):Promise<{basis:string;recheck:()=>Promise<void>;earlyProof?:EarlyOpenProof;continuedBy?:ContinuedOpen}>{
  const ancestors=context.ancestors??[];
@@ -51,19 +96,22 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  if(current.missing||!current.realPath||!current.fileId||pathKey(current.realPath)!==pathKey(s.workingPath))fail('original saved file identity/version unavailable');
  const changed=current.fileId!==intent.originalFileId||current.sha256!==s.diskHash;
  if(changed&&!earlyOpenCandidate(op))fail('original saved file identity/version changed');
- const all=await readOperations(),rows=all.filter(o=>o.bridge?.launchId===launch);
+ const append=op.tool==='task_call_append'&&op.status==='unknown';
+ const member=(o:Operation)=>o.bridge?.launchId===launch||append&&o.project?.sessionId===s.sessionId;
+ const all=await readOperations(),rows=all.filter(member);
  if(rows.length!==exit.lastSequence||!rows.some(o=>o.operationId===op.operationId))fail('operation coverage differs');
  const queueNames=async()=> (await fs.readdir(root)).filter(n=>/^request-.*\.json$/.test(n)).sort();
  const expected=Array.from({length:rows.length},(_,i)=>`request-${i+1}.json`).sort();
  if(!eq(await queueNames(),expected))fail('queue coverage differs');
  const sequences=new Set<number>(),evidenceNames=new Map<string,string[]>();let earlyProof:EarlyOpenProof|undefined,legacyRecheck:(()=>Promise<void>)|undefined;const predecessorRechecks:(()=>Promise<void>)[]=[];
+ let appendBaseline:string|undefined;
  for(const row of rows){
   const ipc=store.file('ipc/'+row.operationId),owned=ownedProject(row,earlyOpenCandidate(row)?[]:projects);
   const entries=await fs.readdir(ipc,{withFileTypes:true});
   evidenceNames.set(ipc,entries.map(e=>e.name).sort());
   if(entries.some(e=>e.isSymbolicLink()||e.isDirectory()))fail('operation evidence aliases or nested requests unsupported');
   if(row.resident!==true||owned.projectId!==s.projectId||owned.sessionId!==s.sessionId||row.ownerPid!==op.ownerPid||!eq(row.ownerIdentity,op.ownerIdentity)||
-   row.bridge?.pid!==identity.pid||pathKey(row.bridge?.directory??'')!==pathKey(ipc)||pathKey(await fs.realpath(ipc))!==pathKey(ipc)||
+   row.bridge?.launchId!==launch||row.bridge?.pid!==identity.pid||pathKey(row.bridge?.directory??'')!==pathKey(ipc)||pathKey(await fs.realpath(ipc))!==pathKey(ipc)||
    row.fingerprint!==digest(canonical({tool:row.tool,args:row.args}))||all.filter(o=>o.requestId===row.requestId).length!==1||
    !['succeeded','conflict','unknown'].includes(row.status)||!replySchema.safeParse(row.response).success||row.response?.status!==row.status||row.response?.operationId!==row.operationId||row.response?.requestId!==row.requestId||
    !Number.isFinite(Date.parse(row.finishedAt??''))||Date.parse(row.finishedAt!)>Date.parse(exit.at))fail('operation ownership/status differs');
@@ -72,8 +120,11 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
   const [req,result,completion,check,entered,before]=await Promise.all(['request.json','result.json','completed.json','service-verification.json','request-entered.json','before.json'].map(n=>read(path.join(ipc,n))));
   if(before!==undefined&&earlyOpenCandidate(row))ownedProject(row,projects);
   const args={...req?.args};delete args.residentLeases;
+  const command=(append?appendCommands:commands)[row.tool];
+  const expectedArgs=append&&row.tool==='project_structure'?{...row.args,applicationId:row.project?.applicationId}:
+   append&&row.tool==='task_call_append'?{...row.args,expectedResidentVersion:row.project?.residentVersion}:row.args;
   if(!req||req.operationId!==row.operationId||req.requestId!==row.requestId||req.requestFingerprint!==row.fingerprint||req.launchId!==launch||
-   req.command!==commands[row.tool]||!commands[row.tool]||!eq(args,row.args)||!Number.isSafeInteger(req.sequence)||req.sequence<1||req.sequence>rows.length||sequences.has(req.sequence)||
+   req.command!==command||!command||!eq(args,expectedArgs)||!Number.isSafeInteger(req.sequence)||req.sequence<1||req.sequence>rows.length||sequences.has(req.sequence)||
    pathKey(req.directory??'')!==pathKey(ipc)||pathKey(req.projectPath??'')!==pathKey(s.workingPath)||req.fileIdentity!==intent.originalFileId||req.diskHash!==s.diskHash||
    !Array.isArray(req.leases)||req.leases.length!==2||!eq(req.leases,req.args.residentLeases)||req.leases.some((x:any)=>!x||!path.isAbsolute(x.path??'')||!hash(x.sha256))||
    pathKey(req.leases[0].path)!==pathKey(store.file('service.lock'))||pathKey(req.leases[1].path)!==pathKey(store.sourceLock(s.workingPath)))fail('request/file/argument binding differs');
@@ -86,6 +137,17 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
    !eq(completion,{launchId:launch,sequence:req.sequence,processIdentity:native,requestHash:rh,resultHash:residentHash(result)})||
    check?.passed!==true||check.launchId!==launch||check.sequence!==req.sequence||check.requestHash!==rh||check.resultHash!==residentHash(result)||!eq(check.processIdentity,identity)||check.processState!=='running'||check.exitRequiredForRequest!==false||check.diskHash!==s.diskHash)fail('request completion/service binding differs');
   const state=before?.state,opened=state?.openedProjects,primary=opened?.[String(state?.projectHandle)];
+  if(append){
+   const last=req.sequence===exit.lastSequence,first=req.sequence===1;
+   if((req.command==='inspect')!==first||(req.command==='task_call_append')!==last||(row.operationId===op.operationId)!==last||
+      row.status!==(last?'unknown':'succeeded')||!closedApplicationBinding(row,req,result,s)||
+      first&&!eq(intent.firstRequest,{operationId:row.operationId,requestId:row.requestId,requestFingerprint:row.fingerprint,ownerIdentity:row.ownerIdentity,leases:req.leases}))
+    fail('append sequence, application or first-request binding differs');
+   const baseline=residentHash(before);
+   if(appendBaseline!==undefined&&baseline!==appendBaseline)fail('append read/write baselines differ');
+   appendBaseline=baseline;
+   await checkAppendFootprint(row,req,result,before,intent,identity,ipc,evidenceNames.get(ipc)!,read);
+  }
   if(before===undefined&&earlyOpenCandidate(row)&&rows.length===1){
    if(await read(path.join(root,'stop.json'))||await read(path.join(root,'first-error.json')))fail('early launch has conflicting failure/stop evidence');
    const legacy=legacyEarlyCandidate(intent);
@@ -114,7 +176,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  const recheck=async()=>{
   await gone(identity.pid,identity);await gone(op.ownerPid!,op.ownerIdentity);
   if(!eq(await queueNames(),expected)||!eq(await fileIdentity(s.workingPath),current)||
-   !eq((await readOperations(launch)).filter(o=>o.bridge?.launchId===launch),rows))fail('launch coverage/file/operations changed during assessment');
+   !eq((await readOperations(launch,append?s:undefined,append)).filter(member),rows))fail('launch coverage/file/operations changed during assessment');
   for(const [ipc,names] of evidenceNames)if(!eq((await fs.readdir(ipc)).sort(),names))fail('operation evidence coverage changed during assessment');
   if(legacyRecheck)await legacyRecheck();
   for(const check of predecessorRechecks)await check();
@@ -130,5 +192,5 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  // turn an ended historical read into a global freeze after a new-session edit.
  // Without that complete handoff, the original file must still be unchanged.
  if(changed&&!continuedBy&&!context.proofOnly)fail('original saved file identity/version changed without verified successor');
- return {basis:earlyProof?.ownershipBasis==='legacy-fixed-control-flow'?'resident-closed-legacy-first-read-v1; legacy-fixed-control-flow inference, no raw native values; explicit fresh open only; old outcome remains unknown':earlyProof?'resident-closed-first-read-v1; explicit fresh open only; old outcome remains unknown':'resident-ended-launch-binding-v1; current unchanged file identity; outcome remains unknown',recheck,earlyProof,continuedBy};
+ return {basis:append?'resident-ended-unsaved-task-append-v1; current unchanged file identity; outcome remains unknown':earlyProof?.ownershipBasis==='legacy-fixed-control-flow'?'resident-closed-legacy-first-read-v1; legacy-fixed-control-flow inference, no raw native values; explicit fresh open only; old outcome remains unknown':earlyProof?'resident-closed-first-read-v1; explicit fresh open only; old outcome remains unknown':'resident-ended-launch-binding-v1; current unchanged file identity; outcome remains unknown',recheck,earlyProof,continuedBy};
 }
