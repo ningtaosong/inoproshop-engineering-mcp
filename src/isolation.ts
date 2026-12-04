@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Store, canonical, digest, codeHash, pathKey, readJson, atomicJson, type Operation, type Session } from './storage.js';
 import { DomainError } from './contracts.js';
 import {observeLeaseOwner,sameProcess} from './lease-process.js';
+import {bootstrapIsolationProof,type BootstrapSource} from './bootstrap-isolation.js';
+import {disjointBootstrapScopes,type PendingImpact} from './pending-impact.js';
 
 export const maintenanceGate = path.join(os.tmpdir(),'inoproshop-mcp-locks','maintenance.gate');
 export const isolationDirectory = path.join(os.tmpdir(),'inoproshop-mcp-isolations');
@@ -236,7 +238,7 @@ export async function assertNotIsolated(store:Store,projectId?:string,paths:stri
 }
 
 // Pure observation: no mkdir, lease, migration, IDE, reconcile, or persistent write.
-export async function evaluateIsolation(root:string,operationId?:string) {
+export async function evaluateIsolation(root:string,operationId?:string,bootstrapSource?:BootstrapSource) {
   const store=new Store(path.resolve(root));const blockers:string[]=[];const files:any[]=[];
   const record=async(p:string,required=false)=> {
     const f=await fileIdentity(p);files.push(f);if(required&&f.missing)blockers.push('必要文件缺失：'+p);return f;
@@ -245,10 +247,27 @@ export async function evaluateIsolation(root:string,operationId?:string) {
   if(!await exists(store.root)||!await exists(store.file('operations')))blockers.push('数据目录或必要操作记录目录缺失；不能推断没有未决操作');
   try{registry=await store.registry();ops=await store.operations();state=await isolationState(store);}catch(e:any){blockers.push(e.code+': '+e.message);}
   const pending=ops.filter(o=>o.status==='unknown'||o.status==='running');
+  const selectedOp=ops.find(o=>o.operationId===operationId);
+  let bootstrap:Awaited<ReturnType<typeof bootstrapIsolationProof>>|undefined;
+  let otherScopes:PendingImpact[]=[];
+  if(bootstrapSource){
+    try {
+      if(!selectedOp||resolveOwnership(selectedOp,registry.projects).basis!=='provisional-direct')throw Error('A provisional direct open is required');
+      const proof=await bootstrapIsolationProof(store,selectedOp,ops,bootstrapSource);
+      const scopes=await disjointBootstrapScopes(store,selectedOp,await fileIdentity(selectedOp.project!.workingPath));
+      const current=scopes.map(({operationId,basis,files})=>({operationId,...(basis?{basis}:{}),files}));
+      if(canonical(current)!==canonical(proof.expectedScopes))throw Error('Unresolved project evidence differs from the reviewed scopes');
+      for(const p of new Set(scopes.flatMap(i=>i.files.map(f=>f.path))))await record(p,true);
+      files.push(...proof.files);otherScopes=scopes;bootstrap=proof;
+    }catch(e:any){blockers.push('启动失败补充维护凭据未核准：'+e.message);}
+  }
   const observations:any[]=[];
-  for(const op of pending){try{const {session:s,basis}=resolveOwnership(op,registry.projects);observations.push({operationId:op.operationId,requestId:op.requestId,status:op.status,projectId:s.projectId,sourcePath:s.sourcePath,workingPath:s.workingPath,isolated:!!state?.own.some(e=>e.plan.operationIds.includes(op.operationId)),...(basis==='provisional-direct'?{ownershipBasis:basis}:{})});}
+  for(const op of pending){
+    const scope=otherScopes.find(i=>i.operationId===op.operationId);
+    if(scope){observations.push({operationId:op.operationId,requestId:op.requestId,status:op.status,scope});continue;}
+    try{const {session:s,basis}=resolveOwnership(op,registry.projects);observations.push({operationId:op.operationId,requestId:op.requestId,status:op.status,projectId:s.projectId,sourcePath:s.sourcePath,workingPath:s.workingPath,isolated:!!state?.own.some(e=>e.plan.operationIds.includes(op.operationId)),...(basis==='provisional-direct'?{ownershipBasis:basis}:{})});}
     catch(e:any){observations.push({operationId:op.operationId,status:op.status,ownership:'unconfirmed',reason:e.message});blockers.push(e.code+': '+e.message);}}
-  let selected:Session|undefined,selectedBasis:OwnershipBasis|undefined;const selectedOp=ops.find(o=>o.operationId===operationId);
+  let selected:Session|undefined,selectedBasis:OwnershipBasis|undefined;
   if(operationId){try{if(!selectedOp || !['unknown','running'].includes(selectedOp.status))problem('ISOLATION_TARGET','指定操作不存在或不是未决操作');
     const owner=resolveOwnership(selectedOp,registry.projects);selected=owner.session;selectedBasis=owner.basis;
     if(owner.basis==='provisional-direct' && (selectedOp.activation?.revision!==registry.revision ||
@@ -316,6 +335,7 @@ export async function evaluateIsolation(root:string,operationId?:string) {
         probe('原服务 '+op.operationId,op.ownerPid);
         const dir=op.bridge?.directory;
         if(!dir || pathKey(dir)!==pathKey(store.file('ipc/'+op.operationId))) {blockers.push('原桥接目录绑定不完整：'+op.operationId);continue;}
+        if(bootstrap&&op.operationId===operationId)continue; // Sequence zero, no operation IPC. The credential verifies the launch directory instead.
         await walk(dir);probe('原 IDE '+op.operationId,op.bridge?.pid);
         for(const n of (await fs.readdir(dir)).filter(n=>n.endsWith('.json'))) {
           const raw=await readJson(path.join(dir,n));
@@ -377,7 +397,9 @@ export async function evaluateIsolation(root:string,operationId?:string) {
   }catch(e:any){blockers.push('现场证据读取失败：'+e.message);}
   files.sort((a,b)=>a.path.localeCompare(b.path));
   const evidence={dataDir:store.root,registry:registry??null,operations:observations,files,processes,locks,originalRecords,existingDispositions:state?.own.map(e=>({planId:e.plan.planId,projectId:e.plan.projectId}))??[],
-    ...(selectedBasis==='provisional-direct'?{ownershipBasis:selectedBasis}:{})};
+    ...(selectedBasis==='provisional-direct'?{ownershipBasis:selectedBasis}:{}),
+    ...(bootstrap?{bootstrap:{source:bootstrap.source,basis:bootstrap.basis,launchId:bootstrap.launchId,
+      nativeRequestBinding:false,serviceEofProven:false,existingAnchors:state!.all.map(e=>e.plan.evidenceVersion).sort()}}:{})};
   const unique=[...new Set(blockers)];
   const operationAssessments:any[]=[];
   if(!operationId)for(const o of pending){const a=await evaluateIsolation(root,o.operationId);operationAssessments.push({operationId:o.operationId,projectId:a.projectId,eligible:a.eligible,blockers:a.blockers,processes:a.evidence.processes,locks:a.evidence.locks,evidenceVersion:a.evidenceVersion});}
@@ -385,11 +407,12 @@ export async function evaluateIsolation(root:string,operationId?:string) {
     ownershipBasis:selectedBasis??null,
     unknownOperations:observations,evidence,evidenceVersion:digest(canonical(evidence)),aliases,bindings,
     operationIds:targetOps.map(o=>o.operationId).sort(),eligible:!!selected&&targetOps.length>0&&unique.length===0,blockers:unique,
-    canReleaseOtherProjects:!!selected&&unique.length===0&&pending.every(o=>targetOps.includes(o)||state?.own.some(e=>e.plan.operationIds.includes(o.operationId)))};
+    canReleaseOtherProjects:!!selected&&unique.length===0&&pending.every(o=>targetOps.includes(o)||
+      otherScopes.some(i=>i.operationId===o.operationId)||state?.own.some(e=>e.plan.operationIds.includes(o.operationId)))};
 }
-export async function generatePlan(root:string,operationId:string,reason:string):Promise<IsolationPlan> {
+export async function generatePlan(root:string,operationId:string,reason:string,bootstrapSource?:BootstrapSource):Promise<IsolationPlan> {
   if(!reason.trim())throw new Error('处置理由不能为空');
-  const a=await evaluateIsolation(root,operationId);
+  const a=await evaluateIsolation(root,operationId,bootstrapSource);
   return {version:a.version as 1|2,kind:'project-isolation',planId:randomUUID(),createdAt:new Date().toISOString(),dataDir:path.resolve(root),reason,
     operationId,projectId:a.projectId,operationIds:a.operationIds,bindings:a.bindings,aliases:a.aliases,evidenceVersion:a.evidenceVersion,evidence:a.evidence,
     ...(a.ownershipBasis==='provisional-direct'?{ownershipBasis:a.ownershipBasis}:{}) ,
@@ -431,7 +454,9 @@ export async function commitIsolation(plan:IsolationPlan, hooks?:{afterStage?:(s
     const releaseEvidence=await holdMaintenanceFiles([...paths]);
     try {
     // Evaluation is performed under the gate. Exclude only our own gate from this comparison.
-    const a=await evaluateIsolation(store.root,plan.operationId);
+    const a=await evaluateIsolation(store.root,plan.operationId,plan.evidence.bootstrap?.source);
+    if(canonical(await readJson(maintenanceGate))!==canonical({pid:process.pid,dataDir:store.root,planId:plan.planId}))
+      problem('MAINTENANCE_EXCLUSIVE','维护门与当前提交身份不符；停止发布');
     a.blockers=a.blockers.filter(b=>b!=='维护排他标记存在，需先核对');
     a.evidence.files=a.evidence.files.map((f:any)=>f.path===maintenanceGate?plan.evidence.files.find((p:any)=>p.path===maintenanceGate):f);
     if(a.blockers.length || a.version!==plan.version || a.ownershipBasis!==((plan.ownershipBasis??'registered')) ||
