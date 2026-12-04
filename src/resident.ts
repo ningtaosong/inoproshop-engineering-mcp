@@ -3,15 +3,16 @@ import path from 'node:path';
 import {spawn,execFile,type ChildProcess} from 'node:child_process';
 import {promisify} from 'node:util';
 import {randomUUID} from 'node:crypto';
-import {DomainError,replySchema,pouHeaderParts,declarationMatches,declarationCode,methodHeader,methodDeclarationMatches,type Reply} from './contracts.js';
+import {DomainError,replySchema,pouHeaderParts,declarationMatches,declarationCode,methodHeader,methodDeclarationMatches,propertyHeader,getterDeclarationMatches,type Reply} from './contracts.js';
 import {digest,codeHash,pathKey,readJson} from './storage.js';
 import {exclusiveJson,errorDetails} from './exit-journal.js';
 import {probeProcess,sameProcess,type ProcessIdentity,type ProcessProbe} from './lease-process.js';
 import type {BridgeRequest,Config} from './adapter.js';
 import {verifyResidentBuild} from './resident-build.js';
-import {residentDisk} from './resident-saved.js';
+import {residentDisk,guardSavedFileReopen} from './resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization,verifyWrittenState,verifyAutomaticSave} from './resident-save.js';
 import {isMemberInitializerAction,planResidentInitializer,planMemberInitializerEdit,rawDeclarationOffset} from './variable-edit.js';
+import {PROPERTY_NATIVE,ACCESSOR_NATIVE} from './properties.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
@@ -53,11 +54,46 @@ export function residentMethod(state:any,oid:string,aid:string,explicit=true){
  if(!h||h.name.toLowerCase()!==name?.toLowerCase()||!equal(r.path.slice(0,-1),parent.path)||nodes.filter(n=>n.parentId===r.parentId&&n.path.at(-1)?.toLowerCase()===name.toLowerCase()).length!==1)throw Error('Method header, path or sibling name differs');
  return {objectId:oid,applicationId:aid,path:r.path,parentId:r.parentId,parentPath:parent.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,language:'ST',objectType:'method',hasImplementation:true,declaration:r.declaration,implementation:r.implementation,contentHash:codeHash(r.declaration,r.implementation),access:h.access,methodReturnType:h.returnType,methodMetadataSource:'native-method-type-parent-and-declaration-header'};
 }
+export function residentPropertyTree(state:any,pid:string,aid:string,factory=false){
+ const p=state.nodes[pid],nodes=Object.values<any>(state.nodes);
+ const fb=residentMethodParent(state,p.parentId,aid),h=propertyHeader(p.declaration??'',!factory);
+ if(p.applicationId!==aid||p.nativeTypeId!==PROPERTY_NATIVE||p.implementation!==null||p.embeddedObjectTypes.length!==0||
+    !h||h.name.toLowerCase()!==p.path.at(-1)?.toLowerCase()||!equal(p.path.slice(0,-1),fb.path)||
+    nodes.filter(n=>n.parentId===p.parentId&&n.path.at(-1)?.toLowerCase()===h.name.toLowerCase()).length!==1)throw Error('Property header, parent or sibling identity differs');
+ const children=nodes.filter(n=>n.parentId===pid).sort((a,b)=>a.objectId.localeCompare(b.objectId));
+ const roles=children.map(n=>n.path.at(-1)).sort(),readOnly=equal(roles,['Get']);
+ if(!readOnly&&!(factory&&equal(roles,['Get','Set'])))throw Error('Expected one native Get on a read-only Property');
+ const accessors=children.map(n=>{
+  if(n.applicationId!==aid||n.nativeTypeId!==ACCESSOR_NATIVE||!equal(n.path.slice(0,-1),p.path)||!supportedStParts(n.embeddedObjectTypes)||
+    typeof n.declaration!=='string'||typeof n.implementation!=='string'||!getterDeclarationMatches(n.declaration)||nodes.some(x=>x.parentId===n.objectId))throw Error('Accessor native ST, path or source differs');
+  if(factory&&(n.declaration.replace(/\r\n?/g,'\n')!=='VAR\nEND_VAR\n'||n.implementation!==''))throw Error('Factory accessor is not empty default text');
+  return {objectId:n.objectId,parentId:pid,nativeTypeId:ACCESSOR_NATIVE,name:n.path.at(-1),hasDeclaration:true,hasImplementation:true,embeddedObjectTypes:[...n.embeddedObjectTypes].sort(),childIds:[]};
+ });
+ return {propertyId:pid,scheme:readOnly?'fb-property-accessors-v1':'fb-property-accessors-v2',readOnly,accessors};
+}
+export function residentProperty(state:any,oid:string,aid:string){
+ const r=state.nodes[oid],isProp=r.nativeTypeId===PROPERTY_NATIVE,pid=isProp?oid:r.parentId;
+ const p=state.nodes[pid],structure=residentPropertyTree(state,pid,aid);
+ if(!isProp&&structure.accessors[0].objectId!==oid)throw Error('Expected the verified native Get');
+ const implementation=isProp?'':r.implementation;
+ return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,
+  language:'ST',objectType:isProp?'property':'property_get',hasImplementation:!isProp,declaration:r.declaration,implementation,
+  contentHash:codeHash(r.declaration,implementation),parentId:r.parentId,parentPath:r.path.slice(0,-1),fbId:p.parentId,
+  propertyId:pid,propertyPath:p.path,propertyName:p.path.at(-1),propertyType:'DINT',access:'PUBLIC',readOnly:true,
+  accessorVersion:residentHash(structure),accessorStructure:structure,propertyContentHash:codeHash(p.declaration,''),propertyMetadataSource:'native-property-accessor-tree-and-declaration'};
+}
 function readableObject(state:any,oid:string,aid:string){
+ if([PROPERTY_NATIVE,ACCESSOR_NATIVE].includes(state.nodes[oid]?.nativeTypeId))return residentProperty(state,oid,aid);
  return state.nodes[oid]?.nativeTypeId===METHOD_NATIVE?residentMethod(state,oid,aid):residentObject(state,oid,aid,true);
 }
 export function residentEditTarget(state:any,a:any){
  if(a.objectType===undefined)return residentObject(state,a.objectId,a.applicationId);
+ if(a.objectType==='property_get'){
+  const obj=residentProperty(state,a.objectId,a.applicationId);
+  if(obj.objectType!=='property_get'||a.fbId!==obj.fbId||a.parentId!==obj.propertyId||a.expectedPropertyHash!==obj.propertyContentHash||
+     a.expectedAccessorVersion!==obj.accessorVersion||a.expectedSnapshot!==residentHash(residentDependencies(state))||!getterDeclarationMatches(a.declaration))throw Error('Get parent chain, version or declaration differs');
+  return obj;
+ }
  if(a.objectType!=='method')throw Error('Unsupported resident code edit object type');
  const obj=residentMethod(state,a.objectId,a.applicationId);
  if(a.parentId!==obj.parentId||!methodDeclarationMatches(obj.path.at(-1),a.declaration,obj.methodReturnType,obj.access))throw Error('Method edit changes the parent, name, access or return type');
@@ -99,7 +135,7 @@ export async function verifyResidentCompletion(request:any,result:Reply,director
  const data=result.data as any,e=data?.residentEvidence,completed=await readJson(path.join(directory,'completed.json'));
  if(result.operationId!==request.operationId||result.requestId!==request.requestId||e?.requestHash!==residentHash(request)||e?.launchId!==request.launchId||e?.sequence!==request.sequence||!equal(e?.processIdentity,{pid:identity.pid,startId:identity.startId})||e?.requestCompleted!==true||e?.ideExitRequested!==false||!equal(completed,{launchId:request.launchId,sequence:request.sequence,processIdentity:e.processIdentity,requestHash:e.requestHash,resultHash:residentHash(result)}))throw Error('Resident completion/request/instance binding differs');
  if(result.status!=='succeeded'){if(data?.recoverableRejection===true&&(result.status!=='conflict'||data.firstError?.dispatched!==false||data.secondaryErrors?.length!==0||await readJson(path.join(directory,'dispatch.json'))))throw Error('Unproven zero-dispatch rejection');return;}
- const ownSave=['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method'].includes(request.command)&&request.savePolicy===SAVE_POLICY&&data.memoryModified===true;
+ const ownSave=['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(request.command)&&request.savePolicy===SAVE_POLICY&&data.memoryModified===true;
  if(data.saved!==ownSave||data.saveCalls!==(ownSave?1:0)||data.closed!==false||data.reopened!==false||['closeCalls','exitCalls'].some(k=>data[k]!==0)||data.compileCalls!==(request.command==='build'?1:0)||data.sessionMode!=='resident')throw Error('Resident lifecycle evidence differs');
 }
 export async function verifyResidentResult(request:any,result:Reply,directory:string,identity:ProcessIdentity) {
@@ -110,7 +146,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  if(before.diskHash!==request.diskHash)throw Error('Disk changed between dispatch and native read');
  let final=before.state,finalDeps=deps,finalDisk=before.diskHash;
  if(request.command==='build'){final=await verifyResidentBuild(request,data,directory,before,version);finalDeps=residentDependencies(final);}
- if(request.command==='add_struct_field'||request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'){
+ if(request.command==='add_struct_field'||request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'||request.command==='create_property'){
   const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
  }
  if(request.command==='change'||request.command==='set_initializer'){
@@ -122,12 +158,12 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
    if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(a.literalPatch,plan.patch))throw Error('Initializer preconditions differ');
    unchanged=plan.declaration===obj.declaration;
   }else{
-   if(!obj.hasImplementation||(obj.objectType!=='method'&&a.declaration!==obj.declaration)||typeof a.implementation!=='string')throw Error('Change preconditions differ');
+   if(!obj.hasImplementation||(!['method','property_get'].includes(obj.objectType)&&a.declaration!==obj.declaration)||(a.objectType==='property_get'&&a.expectedDiskHash!==before.diskHash)||typeof a.implementation!=='string')throw Error('Change preconditions differ');
    unchanged=a.implementation===obj.implementation&&a.declaration===obj.declaration;
   }
   if(unchanged){
    const [checkpoint,pre,noop,dispatch,saveCall]=await Promise.all(['checkpoint','predispatch','no-op','dispatch','save-call'].map(n=>readJson(path.join(directory,n+'.json'))));
-   if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||(a.objectType==='method'&&!equal(pre.state,before.state))||pre.diskHash!==before.diskHash||!equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||saveCall||data.noOp!==true||data.memoryModified!==false||data.persistedToProject!==false)throw Error('No-op evidence differs');
+   if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||(['method','property_get'].includes(a.objectType)&&!equal(pre.state,before.state))||pre.diskHash!==before.diskHash||!equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||saveCall||data.noOp!==true||data.memoryModified!==false||data.persistedToProject!==false)throw Error('No-op evidence differs');
   }else{
    const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
   }
@@ -137,10 +173,10 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  const aid=request.args.applicationId??(applications.length===1?applications[0].applicationId:undefined);
  if(!aid||data.applicationId!==aid||!equal(data.applications,applications))throw Error('Application identity differs');
  if(['read','change','add_struct_field','set_initializer'].includes(request.command)){const obj=readableObject(final,request.args.objectId,aid);for(const [k,v] of Object.entries(obj))if(!equal(data[k],v))throw Error('Object result differs: '+k);}
- if(request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'){
+ if(request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'||request.command==='create_property'){
   const a=request.args,factory=await readJson(path.join(directory,'factory.json'));
   const obj=readableObject(final,factory.objectId,aid);
-  const expected={...obj,created:true,name:a.name,parentId:a.parentId,beforeSnapshot:a.expectedSnapshot,...(request.command==='create_pou'?{pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header'}:request.command==='create_method'?{beforeParentHash:a.expectedParentHash}:{objectType:a.objectType})};
+  const expected={...obj,created:true,name:a.name,parentId:a.parentId,beforeSnapshot:a.expectedSnapshot,...(request.command==='create_pou'?{pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header'}:request.command==='create_property'?{beforeParentHash:a.expectedParentHash,getter:residentProperty(final,residentPropertyTree(final,factory.objectId,aid).accessors[0].objectId,aid)}:request.command==='create_method'?{beforeParentHash:a.expectedParentHash}:{objectType:a.objectType})};
   if((request.command==='create_pou'&&data.returnType!==a.returnType)||Object.entries(expected).some(([key,value])=>!equal(data[key],value)))throw Error('Created object result differs from its verified native identity');
  }
  if(request.command==='list'){
@@ -223,13 +259,18 @@ export class ResidentChannel {
    if(pathKey(request.projectPath)!==pathKey(this.project!))throw new DomainError('conflict','RESIDENT_PROJECT_SWITCH','当前工程仍保留，首版不切换工程');
    await this.live();await onStart(this.identity!.pid,this.launchId!);await fs.mkdir(directory,{recursive:true});
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
+   if(request.fileGuard){
+    if(fileIdentity!==request.fileGuard.expectedFileIdentity||diskHash!==request.fileGuard.expectedDiskHash)
+     throw new DomainError('conflict','PROJECT_FILE_CHANGED','新开请求派发前，工程文件身份或保存版本已变化');
+    await guardSavedFileReopen(request.projectPath);
+   }
    if(fileIdentity!==this.originalFileId)throw new DomainError('conflict','RESIDENT_FILE_REPLACED','原工程文件身份跨请求变化，停止此会话');
    const envelope={...request,directory,launchId:this.launchId,sequence:++this.sequence,diskHash,fileIdentity,
-    ...(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method'].includes(request.command)?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};
+    ...(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(request.command)?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};
    await exclusiveJson(path.join(directory,'request.json'),envelope);await publishQueue(path.join(this.root!,'request-'+this.sequence+'.json'),envelope);
    let authorized=false;
    const authorize=async()=>{
-    if(!['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method'].includes(request.command)||authorized)return;
+    if(!['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(request.command)||authorized)return;
     const ready=await readJson(path.join(directory,'save-ready.json'));if(!ready)return;
     const written=await verifyWrittenState(envelope,directory);
     if(!equal(ready,saveReady(envelope,written)))throw Error('Save-ready binding differs');

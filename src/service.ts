@@ -185,7 +185,7 @@ export class EngineeringService {
   private async publishProgress(op:Operation) {
     await this.store.saveOp(op);
     const tracked=op.tool==='project_open'?op.args.sessionMode==='resident':op.project?.sessionMode==='resident'&&
-      (op.tool==='object_list'||op.tool==='object_read'||op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+      (op.tool==='object_list'||op.tool==='object_read'||op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
     if(!tracked)return;
     if(this.statusProgress?.id!==op.operationId)this.statusProgress={id:op.operationId,rows:[]};
     const hash=digest(canonical(op));
@@ -221,12 +221,12 @@ export class EngineeringService {
       // No request, lease or receipt is created. A later explicit project_open
       // must independently repeat this real proof against the then-current bytes.
       const proof=await verifyClosedResident(this.store,s,'status-observation',this.pendingOptions.probe);
-      const exitedReadOnly='basis' in proof;
-      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:exitedReadOnly?proof.basis:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
+      const missingExit='basis' in proof;
+      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:missingExit?proof.basis:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
         explicitOpenRequired:true,nextAction:'project_open',sessionMode:'resident',projectPath:s.workingPath,
         priorSessionId:proof.priorSessionId,priorLaunchId:proof.priorLaunchId,anchorOperationId:proof.anchorOperationId,
         diskHash:proof.diskHash,fileIdentity:proof.fileIdentity,proofHash:residentHash(proof),
-        semantics:exitedReadOnly?proof.semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
+        semantics:missingExit?proof.semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
     } catch(e:any) {
       return {availability:'unresolved',writeFrozen:true,residentObservation:{state:'unconfirmed',channelOwnedByThisService:false,memoryHealthVerified:false,
         error:{code:e.code??'RESIDENT_RECONNECT_UNSUPPORTED',message:e.message??String(e)}}};
@@ -252,7 +252,7 @@ export class EngineeringService {
       // A scoped unresolved state is expressed by writeFrozen and summary;
       // it is neither globally frozen nor available for engineering work.
       const availability=globalFrozen?'global-frozen':isolatedProjects.has(registry.activeProjectId)?'active-project-isolated':!activeBlocked?'available':undefined;
-      return reply('succeeded',globalFrozen?'未决记录的影响范围或进程退出无法确认，暂停工程派发':activeBlocked?'当前工程的未决操作或打开证据不足；暂停该工程派发，原操作保持unknown':observation?.availability==='explicit-open-required'?'登记会话已正常结束；当前没有可用内存连接，需明确 project_open 原保存文件并重新核对；旧 unknown 保持':'会话状态',{session:current?{...current,...(observation?.residentObservation?{residentObservation:observation.residentObservation}:{})}:null,
+      return reply('succeeded',globalFrozen?'未决记录的影响范围或进程退出无法确认，暂停工程派发':activeBlocked?'当前工程的未决操作或打开证据不足；暂停该工程派发，原操作保持unknown':observation?.availability==='explicit-open-required'?'当前没有可用内存连接；需明确 project_open 已核实的保存文件并重新核对；原退出结果及旧 unknown 保持':'会话状态',{session:current?{...current,...(observation?.residentObservation?{residentObservation:observation.residentObservation}:{})}:null,
         pending:pending.map(o=>({operationId:o.operationId,requestId:o.requestId,tool:o.tool,status:o.status==='running'&&(!alive(o.ownerPid)||!!this.persistencePoison)?'unknown':o.status})),
         writeFrozen:globalFrozen||activeBlocked||isolatedProjects.has(registry.activeProjectId),globalFrozen,
         ...(availability?{availability}:{}),
@@ -521,7 +521,7 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        if(op.resident&&(op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))){
+        if(op.resident&&(op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
           await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -538,7 +538,7 @@ export class EngineeringService {
         s.lastStateOperationId=op.operationId;await this.store.saveSession(s);
         // saveSession writes this session and increments the registry revision.
         if(track)statusAfter={...r,revision:r.revision+1};
-        if(op.resident&&(op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
+        if(op.resident&&(op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
       }
     }
     op.status=result.status; op.finishedAt=new Date().toISOString();
@@ -577,9 +577,9 @@ export class EngineeringService {
       }
     }
   }
-  private async bridge(op:Operation,command:string,session:Session,args:any):Promise<Reply> {
+  private async bridge(op:Operation,command:string,session:Session,args:any,savedReopen?:BridgeRequest['fileGuard']):Promise<Reply> {
     await maintenanceGuard();await assertNotIsolated(this.store,session.projectId,[session.sourcePath,session.workingPath]);
-    if(session.sessionMode==='resident')return this.residentBridge(op,command,session,args);
+    if(session.sessionMode==='resident')return this.residentBridge(op,command,session,args,savedReopen);
     const direct=session.editMode==='direct';
     if(direct)await guardDirect(this.store,session);
     op.bridge={directory:this.store.file('ipc/'+op.operationId)};
@@ -595,7 +595,7 @@ export class EngineeringService {
     await this.validateCallEvidence(op,parsed,session);
     return boundNativeReply(parsed);
   }
-  private async residentBridge(op:Operation,command:string,s:Session,args:any):Promise<Reply> {
+  private async residentBridge(op:Operation,command:string,s:Session,args:any,savedReopen?:BridgeRequest['fileGuard']):Promise<Reply> {
     if(!this.adapter.executeResident)throw new DomainError('unsupported','RESIDENT_ADAPTER_UNAVAILABLE','此适配器没有常驻实现，不回落批处理');
     const owned=this.adapter.residentOwned?.()===true;
     if(command!=='inspect'&&!owned)throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','原常驻会话不属于本服务；不重开或接管');
@@ -605,10 +605,10 @@ export class EngineeringService {
     await this.guardPending(op.tool,op.args,op.operationId,s);
     op.resident=true;op.bridge={directory:this.store.file('ipc/'+op.operationId)};
     op.dispatchFiles=await targetFiles([s.workingPath]);await this.publishProgress(op);
-    const binding=['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
+    const binding=['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
-    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
+    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,...(savedReopen?{fileGuard:savedReopen}:{}),args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
     if(binding&&raw.status==='succeeded'){
       await this.store.acquire(s.sourcePath);await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
       await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -1036,7 +1036,8 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','pou_create','declaration_create','method_create','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
+    if(residentActive&&op.tool==='code_apply_change'&&a.objectType==='property_set')throw new ResidentRejectedBeforeDispatch();
+    if(residentActive&&!(op.tool==='property_create'&&a.propertyMode!=='read-write')&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','pou_create','declaration_create','method_create','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);
@@ -1059,7 +1060,7 @@ export class EngineeringService {
         // Validation/registration occurs in finish only after final file evidence.
         return result;
       }
-      let session:Session|undefined;
+      let session:Session|undefined,savedReopen:BridgeRequest['fileGuard'];
       if(op.tool==='project_activate') {
         session=registry.projects.find(s=>s.projectId===a.projectId);
         if(!session)throw new DomainError('failed','PROJECT_NOT_FOUND','未找到已登记工程');
@@ -1084,6 +1085,7 @@ export class EngineeringService {
       if(session.sessionMode==='resident'&&!this.adapter.residentOwned?.()){
         if(op.tool!=='project_open'||a.sessionMode!=='resident')throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','仅允许明确请求从已核实的保存文件新开常驻会话');
         const proof=await verifyClosedResident(this.store,session,op.operationId,this.pendingOptions.probe);
+        if('basis' in proof&&proof.basis==='exited-saved-file-session')savedReopen={mode:'direct',expectedDiskHash:proof.diskHash,expectedFileIdentity:proof.fileIdentity};
         const directory=this.store.file('ipc/'+op.operationId);await fs.mkdir(directory,{recursive:true});
         const nextSessionId=randomUUID();await fs.writeFile(path.join(directory,'resident-reopen-precheck.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,newSessionId:nextSessionId,...proof},null,2),{flag:'wx'});
         session={...session,sessionId:nextSessionId,buildApplicable:false};
@@ -1110,7 +1112,7 @@ export class EngineeringService {
       const diskHash=digest(await fs.readFile(session.workingPath));
       if(session.sessionMode!=='resident' && session.diskHash && session.diskHash!==diskHash)
         throw new DomainError('conflict','WORKING_COPY_CHANGED','已登记副本在外部发生变化，原活动工程保留；需先核对原副本与证据');
-      return this.bridge(op,'inspect',session,a);
+      return this.bridge(op,'inspect',session,a,savedReopen);
     }
     const s=await this.store.session();
     if(!s || !op.project || s.projectId!==op.project.projectId || s.projectId!==a.projectId)
@@ -1121,9 +1123,18 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    if((op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create')&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+    if((op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create')&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
       throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
+    if(op.tool==='property_create'){
+      const h=propertyHeader(a.declaration,true);
+      if(!h||h.name.toLowerCase()!==a.name.toLowerCase()||(!getterDeclarationMatches(a.getDeclaration)||a.propertyMode==='read-write'&&!getterDeclarationMatches(a.setDeclaration)))throw new DomainError('failed','INVALID_PROPERTY_DECLARATION','只接受完整同名PUBLIC DINT属性和限定访问器局部声明；未派发IDE');
+      if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)throw new DomainError('conflict','PROPERTY_DISK_CHANGED','属性创建前磁盘版本不匹配；未派发IDE');
+    }
+    if(op.tool==='code_apply_change'&&['property_get','property_set'].includes(a.objectType)){
+      if(!getterDeclarationMatches(a.declaration))throw new DomainError('failed','INVALID_GET_DECLARATION','Get/Set只允许限定VAR局部声明；未派发IDE');
+      if(a.expectedDiskHash!==s.diskHash||a.expectedSnapshot!==s.snapshot||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)throw new DomainError('conflict','PROPERTY_VERSION_CHANGED','访问器修改前工程或磁盘版本不匹配；未派发IDE');
+    }
     if(op.tool==='method_create'){
       if(!methodDeclarationMatches(a.name,a.declaration,a.returnType,a.access))throw new DomainError('failed','INVALID_METHOD_DECLARATION','Method同名完整首部须匹配显式PUBLIC及void/DINT返回类型；未派发IDE');
       if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)throw new DomainError('conflict','METHOD_DISK_CHANGED','Method创建前磁盘版本不匹配；未派发IDE');
@@ -1140,9 +1151,9 @@ export class EngineeringService {
         throw new DomainError('failed','INVALID_DECLARATION','仅支持完整 GVL、同名 STRUCT 或普通枚举；枚举成员显式十进制整数-32768..32767、名称和值不重复，无属性/显式基类型/表达式；数组仅同名一维ARRAY[十进制下界..上界] OF DINT，0<=下界<=上界<=255，无初始化或其他别名');
     }
     if(s.sessionMode==='resident'){
-      const command=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
+      const command=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
-      if(command==='create_pou'||command==='create_declaration'||command==='create_method'){
+      if(command==='create_pou'||command==='create_declaration'||command==='create_method'||command==='create_property'){
         if(a.expectedSnapshot!==s.snapshot||!s.residentVersion||(await residentDisk(s.workingPath)).diskHash!==s.diskHash)
           throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','请重新列出当前工程对象后决定是否创建');
         return this.bridge(op,command,s,{...a,expectedResidentVersion:s.residentVersion});
@@ -1251,15 +1262,6 @@ export class EngineeringService {
       if((a.valueRead||a.fieldRead||a.sourceRead)&&a.offset!==0)throw new DomainError('conflict','VALUE_PAGE_OFFSET','原文详情读取时外层offset必须为0');
       if((nativeQuery||op.tool==='library_inspect'||op.tool==='variable_inspect')&&(a.offset>0||a.expectedVersion||a.valueRead||a.fieldRead||a.sourceRead))return this.nativePage(op,s,currentHash);
       return this.bridge(op,({project_search:'search',variable_inspect:'search',task_inspect:'tasks',library_inspect:'libraries',project_structure:'structure',io_mapping_inspect:'io_mapping',device_inspect:'device'} as Record<string,string>)[op.tool],s,{...a,readDiskHash:currentHash});
-    }
-    if(op.tool==='property_create'){
-      const h=propertyHeader(a.declaration,true);
-      if(!h||h.name.toLowerCase()!==a.name.toLowerCase()||(!getterDeclarationMatches(a.getDeclaration)||a.propertyMode==='read-write'&&!getterDeclarationMatches(a.setDeclaration)))throw new DomainError('failed','INVALID_PROPERTY_DECLARATION','只接受完整同名PUBLIC DINT属性和限定访问器局部声明；未派发IDE');
-      if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)throw new DomainError('conflict','PROPERTY_DISK_CHANGED','属性创建前磁盘版本不匹配；未派发IDE');
-    }
-    if(op.tool==='code_apply_change'&&['property_get','property_set'].includes(a.objectType)){
-      if(!getterDeclarationMatches(a.declaration))throw new DomainError('failed','INVALID_GET_DECLARATION','Get/Set只允许限定VAR局部声明；未派发IDE');
-      if(a.expectedDiskHash!==s.diskHash||a.expectedSnapshot!==s.snapshot||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)throw new DomainError('conflict','PROPERTY_VERSION_CHANGED','访问器修改前工程或磁盘版本不匹配；未派发IDE');
     }
     const commands:Record<string,string>={object_list:'list',object_read:'read',pou_create:'create',method_create:'create_method',property_create:'create_property',declaration_create:'create_declaration',code_apply_change:'change',project_build:'build',project_save:'save'};
     const command=commands[op.tool];

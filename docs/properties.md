@@ -1,6 +1,8 @@
 # 原生 Property/Get/Set
 
-main现为0.21.0候选版、25项工具；该功能分支基线为0.20.1。扩展property_create、object_list/object_read和code_apply_change，不新增工具。旧调用默认只读Get，可读写须显式选择；相关Schema为兼容扩展，不是逐字不变。下文旧Get验收保留原时间语境。
+0.54.0 候选在常驻工程中支持选定 Application 根普通 ST 功能块的直接 PUBLIC DINT 属性和唯一 ST Get。用 `object_list`、`object_read` 确认 FB、Property、Get 的 GUID 和源码；`property_create` 创建只读属性，`code_apply_change` 以 `objectType=property_get` 修改 Get。每次实际写入经读回确认后自动保存原路径一次，工程保持打开。只读、同值及单独内存编译均不保存。可读写 Get+Set 仍用下文的批处理合同。
+
+以下为 0.21.0 批处理交付记录。当时 main 为 0.21.0 候选版、25项工具；该功能分支基线为0.20.1。扩展property_create、object_list/object_read和code_apply_change，不新增工具。旧调用默认只读Get，可读写须显式选择；相关Schema为兼容扩展，不是逐字不变。下文旧Get验收保留原时间语境。
 
 ## 范围和原生依据
 

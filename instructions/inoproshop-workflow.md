@@ -1,10 +1,10 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.53.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.54.1候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
-默认project_open(sessionMode="resident")保持原工程打开。object_list首查offset=0省略版本，续页传清单residentVersion。写前object_read取contentHash/residentVersion作为expectedHash/expectedResidentVersion。根普通POU只改实现；直接Method见下文。excluded为未覆盖；内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit另传该次读回的expectedSnapshot/expectedDiskHash。add-struct-field仅向完整非空根普通STRUCT新增一个无初值字段；新旧字段限BOOL/DINT/TIME，传name/type，禁传initializer。根普通ST POU VAR或根GVL VAR_GLOBAL省略section；根普通ST FB接口传section=VAR_INPUT或VAR_OUTPUT。限无子对象、唯一普通目标块、BOOL/DINT/TIME单变量。add传新name/type/initializer；set-initializer替换已有显式初值，add-initializer补缺失初值，两者传name/initializer不传type。接口区set-initializer还须传读回的expectedOldInitializer。重名、特殊声明、嵌套、数组及解析缺口拒绝。
+默认project_open(sessionMode="resident")保持原工程打开。object_list首查offset=0省略版本，续页传清单residentVersion。写前object_read取contentHash/residentVersion作为expectedHash/expectedResidentVersion。根普通POU只改实现；直接Method与只读Get见下文。excluded为未覆盖；内部ID由你处理。running只用operation_status查返回的原operationId，等待期间不调session_status、project_list或其他工具。顶层conflict/unknown立即停止并报告，后续成功查询不解除本轮停止要求。 variable_edit另传该次读回的expectedSnapshot/expectedDiskHash。add-struct-field仅向完整非空根普通STRUCT新增一个无初值字段；新旧字段限BOOL/DINT/TIME，传name/type，禁传initializer。根普通ST POU VAR或根GVL VAR_GLOBAL省略section；根普通ST FB接口传section=VAR_INPUT或VAR_OUTPUT。限无子对象、唯一普通目标块、BOOL/DINT/TIME单变量。add传新name/type/initializer；set-initializer替换已有显式初值，add-initializer补缺失初值，两者传name/initializer不传type。接口区set-initializer还须传读回的expectedOldInitializer。重名、特殊声明、嵌套、数组及解析缺口拒绝。
 
 每次实际修改经严格读回后自动保存原路径，保存核实通过才成功，保持工程打开。保存提交当前工程全部未保存内容，不限目标对象。只读/相同内容不保存；不另要逐次保存确认。旧版本/编译失效，下次读取使用新版本；保存不明、外部磁盘变化或unknown立即停止，不重存、回滚或恢复旧请求。未提供手动接纳版本工具。
 
@@ -81,8 +81,8 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
 - method_create创建选定Application普通ST FB的直接原生Method，resident限根FB。object_read按父GUID取全文及expectedParentHash；expectedSnapshot/expectedDiskHash取当前版本（batch可从session_status取得）。显式PUBLIC、void或DINT，提交同名METHOD PUBLIC声明和实现。同父查重，不同父按GUID区分。
 - object_list/object_read返回method及parentId/parentPath。修改用code_apply_change，显式objectType=method、parentId、expectedHash和全文，保留名称、返回类型、PUBLIC及父关系；检查点、磁盘校验和去重沿用。resident另传当前expectedResidentVersion，实际修改读回后原路径保存一次并保持打开；batch保存重开。无独立访问/返回getter，不假称已读取；以实际工厂、原生Method类型/父对象及声明为依据。不开放Set、接口、继承、重载、改名或通用删除。
 - 从FB实例实际调用方法并接入被任务调用的程序后再编译；父FB文本未变不能代替子方法核对。方法变化使旧编译失效，最终读回方法、父FB及实际调用方。只读变量查询将Method返回声明单列，检索仍是源码词元；未支持子对象或声明缺口明确报告。默认不采集基线或比较；明确要求比较时按完整父路径和原生父身份核对方法，不按短名配对。源码调用和编译不是运行观测。
-- 属性仅支持同范围普通ST FB下的原生PUBLIC DINT。先读父FB全文/哈希和当前session快照/磁盘版本；property_create提交完整同名PROPERTY PUBLIC声明、getDeclaration(限定VAR局部区)、getImplementation。未提供propertyMode或read-only仍为只读Get；用户明确要可读写时才用propertyMode=read-write并完整提供setDeclaration/setImplementation。原生工厂默认Get/Set，可写保留两者；只读仅清理本请求刚创建且身份/默认空内容核实的Set。Agent不删除已有访问器，不转换属性或补建Set，空Set不算只读。返回Property、getter及可写时setter，精确GUID、父链、属性哈希和accessorVersion/结构须核对，不能仅凭Get/Set短名定位。无独立访问/类型getter时，说明证据来自工厂、原生结构和声明。
-- 修改Get或Set源码：code_apply_change显式objectType=property_get或property_set、对应objectId、parentId=Property、fbId、expectedHash=目标全文、expectedPropertyHash、expectedAccessorVersion和当前expectedSnapshot/expectedDiskHash，提供完整声明/实现。保持另一侧访问器、父FB、属性声明及结构；不借修改增加Set或变更名称/类型/访问级别。Get用属性名赋返回值；Set用属性名取得传入值（如State := CurrentState），不是虚构value变量。父文本不变不能替代访问器核对；任一访问器变化使旧编译失效。保存重开后重读相关访问器及Property，按只读唯一Get或可写Get+Set核对，再读实际调用方；源码推导不称运行观测。变量查询仅报真实局部声明，不补造Set隐式传入值及初始化。旧覆盖不足需重新首查或不可比较，损坏证据停止。默认不比较。
+- 属性仅支持同范围普通ST FB下的原生PUBLIC DINT。先读父FB全文/哈希和当前session快照/磁盘版本；property_create提交完整同名PROPERTY PUBLIC声明、getDeclaration(限定VAR局部区)、getImplementation。未提供propertyMode或read-only仍为只读Get；仅batch且用户明确要可读写时用propertyMode=read-write并完整提供setDeclaration/setImplementation。原生工厂默认Get/Set，可写保留两者；只读仅清理本请求刚创建且身份/默认空内容核实的Set。Agent不删除已有访问器，不转换属性或补建Set，空Set不算只读。返回Property、getter及可写时setter，精确GUID、父链、属性哈希和accessorVersion/结构须核对，不能仅凭Get/Set短名定位。无独立访问/类型getter时，说明证据来自工厂、原生结构和声明。
+- 修改Get或Set源码：code_apply_change显式objectType=property_get或property_set、对应objectId、parentId=Property、fbId、expectedHash=目标全文、expectedPropertyHash、expectedAccessorVersion和当前expectedSnapshot/expectedDiskHash，提供完整声明/实现。保持另一侧访问器、父FB、属性声明及结构；不借修改增加Set或变更名称/类型/访问级别。Get用属性名赋返回值；Set用属性名取得传入值（如State := CurrentState），不是虚构value变量。父文本不变不能替代访问器核对；任一访问器变化使旧编译失效。resident只读Get另传expectedResidentVersion，实际修改自动保存保持打开；batch保存重开。重读访问器及Property，按只读唯一Get或可写Get+Set核对，再读实际调用方；源码推导不称运行观测。变量查询仅报真实局部声明，不补造Set隐式传入值及初始化。旧覆盖不足需重新首查或不可比较，损坏证据停止。默认不比较。
 
 ## 工程检索与任务只读查询
 
