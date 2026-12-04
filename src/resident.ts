@@ -62,7 +62,7 @@ export function residentPropertyTree(state:any,pid:string,aid:string,factory=fal
     nodes.filter(n=>n.parentId===p.parentId&&n.path.at(-1)?.toLowerCase()===h.name.toLowerCase()).length!==1)throw Error('Property header, parent or sibling identity differs');
  const children=nodes.filter(n=>n.parentId===pid).sort((a,b)=>a.objectId.localeCompare(b.objectId));
  const roles=children.map(n=>n.path.at(-1)).sort(),readOnly=equal(roles,['Get']);
- if(!readOnly&&!(factory&&equal(roles,['Get','Set'])))throw Error('Expected one native Get on a read-only Property');
+ if(!readOnly&&!equal(roles,['Get','Set']))throw Error('Expected Get or Get and Set on a native Property');
  const accessors=children.map(n=>{
   if(n.applicationId!==aid||n.nativeTypeId!==ACCESSOR_NATIVE||!equal(n.path.slice(0,-1),p.path)||!supportedStParts(n.embeddedObjectTypes)||
     typeof n.declaration!=='string'||typeof n.implementation!=='string'||!getterDeclarationMatches(n.declaration)||nodes.some(x=>x.parentId===n.objectId))throw Error('Accessor native ST, path or source differs');
@@ -74,12 +74,13 @@ export function residentPropertyTree(state:any,pid:string,aid:string,factory=fal
 export function residentProperty(state:any,oid:string,aid:string){
  const r=state.nodes[oid],isProp=r.nativeTypeId===PROPERTY_NATIVE,pid=isProp?oid:r.parentId;
  const p=state.nodes[pid],structure=residentPropertyTree(state,pid,aid);
- if(!isProp&&structure.accessors[0].objectId!==oid)throw Error('Expected the verified native Get');
+ const role=structure.accessors.find(x=>x.objectId===oid)?.name;
+ if(!isProp&&!role)throw Error('Accessor is outside the verified Property');
  const implementation=isProp?'':r.implementation;
  return {objectId:oid,applicationId:aid,path:r.path,nativeTypeId:r.nativeTypeId,embeddedObjectTypes:r.embeddedObjectTypes,
-  language:'ST',objectType:isProp?'property':'property_get',hasImplementation:!isProp,declaration:r.declaration,implementation,
+  language:'ST',objectType:isProp?'property':role==='Get'?'property_get':'property_set',hasImplementation:!isProp,declaration:r.declaration,implementation,
   contentHash:codeHash(r.declaration,implementation),parentId:r.parentId,parentPath:r.path.slice(0,-1),fbId:p.parentId,
-  propertyId:pid,propertyPath:p.path,propertyName:p.path.at(-1),propertyType:'DINT',access:'PUBLIC',readOnly:true,
+  propertyId:pid,propertyPath:p.path,propertyName:p.path.at(-1),propertyType:'DINT',access:'PUBLIC',readOnly:structure.readOnly,
   accessorVersion:residentHash(structure),accessorStructure:structure,propertyContentHash:codeHash(p.declaration,''),propertyMetadataSource:'native-property-accessor-tree-and-declaration'};
 }
 function readableObject(state:any,oid:string,aid:string){
@@ -88,10 +89,10 @@ function readableObject(state:any,oid:string,aid:string){
 }
 export function residentEditTarget(state:any,a:any){
  if(a.objectType===undefined)return residentObject(state,a.objectId,a.applicationId);
- if(a.objectType==='property_get'){
+ if(a.objectType==='property_get'||a.objectType==='property_set'){
   const obj=residentProperty(state,a.objectId,a.applicationId);
-  if(obj.objectType!=='property_get'||a.fbId!==obj.fbId||a.parentId!==obj.propertyId||a.expectedPropertyHash!==obj.propertyContentHash||
-     a.expectedAccessorVersion!==obj.accessorVersion||a.expectedSnapshot!==residentHash(residentDependencies(state))||!getterDeclarationMatches(a.declaration))throw Error('Get parent chain, version or declaration differs');
+  if(obj.objectType!==a.objectType||a.fbId!==obj.fbId||a.parentId!==obj.propertyId||a.expectedPropertyHash!==obj.propertyContentHash||
+     a.expectedAccessorVersion!==obj.accessorVersion||a.expectedSnapshot!==residentHash(residentDependencies(state))||!getterDeclarationMatches(a.declaration))throw Error('Accessor parent chain, version or declaration differs');
   return obj;
  }
  if(a.objectType!=='method')throw Error('Unsupported resident code edit object type');
@@ -158,12 +159,12 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
    if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||!equal(a.literalPatch,plan.patch))throw Error('Initializer preconditions differ');
    unchanged=plan.declaration===obj.declaration;
   }else{
-   if(!obj.hasImplementation||(!['method','property_get'].includes(obj.objectType)&&a.declaration!==obj.declaration)||(a.objectType==='property_get'&&a.expectedDiskHash!==before.diskHash)||typeof a.implementation!=='string')throw Error('Change preconditions differ');
+   if(!obj.hasImplementation||(!['method','property_get','property_set'].includes(obj.objectType)&&a.declaration!==obj.declaration)||(['property_get','property_set'].includes(a.objectType)&&a.expectedDiskHash!==before.diskHash)||typeof a.implementation!=='string')throw Error('Change preconditions differ');
    unchanged=a.implementation===obj.implementation&&a.declaration===obj.declaration;
   }
   if(unchanged){
    const [checkpoint,pre,noop,dispatch,saveCall]=await Promise.all(['checkpoint','predispatch','no-op','dispatch','save-call'].map(n=>readJson(path.join(directory,n+'.json'))));
-   if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||(['method','property_get'].includes(a.objectType)&&!equal(pre.state,before.state))||pre.diskHash!==before.diskHash||!equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||saveCall||data.noOp!==true||data.memoryModified!==false||data.persistedToProject!==false)throw Error('No-op evidence differs');
+   if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||(['method','property_get','property_set'].includes(a.objectType)&&!equal(pre.state,before.state))||pre.diskHash!==before.diskHash||!equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||saveCall||data.noOp!==true||data.memoryModified!==false||data.persistedToProject!==false)throw Error('No-op evidence differs');
   }else{
    const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
   }
@@ -176,7 +177,13 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  if(request.command==='create_pou'||request.command==='create_declaration'||request.command==='create_method'||request.command==='create_property'){
   const a=request.args,factory=await readJson(path.join(directory,'factory.json'));
   const obj=readableObject(final,factory.objectId,aid);
-  const expected={...obj,created:true,name:a.name,parentId:a.parentId,beforeSnapshot:a.expectedSnapshot,...(request.command==='create_pou'?{pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header'}:request.command==='create_property'?{beforeParentHash:a.expectedParentHash,getter:residentProperty(final,residentPropertyTree(final,factory.objectId,aid).accessors[0].objectId,aid)}:request.command==='create_method'?{beforeParentHash:a.expectedParentHash}:{objectType:a.objectType})};
+  const accessors:Record<string,unknown>={};
+  if(request.command==='create_property'){
+   for(const r of residentPropertyTree(final,factory.objectId,aid).accessors)
+    accessors[r.name==='Get'?'getter':'setter']=residentProperty(final,r.objectId,aid);
+   if(!('setter' in accessors)&&data.setter!==undefined)throw Error('Unexpected Set in read-only result');
+  }
+  const expected={...obj,created:true,name:a.name,parentId:a.parentId,beforeSnapshot:a.expectedSnapshot,...(request.command==='create_pou'?{pouType:a.pouType,pouTypeSource:'native-pou-type-id-and-declaration-header'}:request.command==='create_property'?{beforeParentHash:a.expectedParentHash,...accessors}:request.command==='create_method'?{beforeParentHash:a.expectedParentHash}:{objectType:a.objectType})};
   if((request.command==='create_pou'&&data.returnType!==a.returnType)||Object.entries(expected).some(([key,value])=>!equal(data[key],value)))throw Error('Created object result differs from its verified native identity');
  }
  if(request.command==='list'){

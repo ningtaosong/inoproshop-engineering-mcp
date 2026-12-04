@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Read-only native Property/Get lifecycle with the real resident core and a substitute factory."""
+"""Native Property/accessor lifecycle with the real resident core and a substitute factory."""
 import copy
 import sys
 import types
@@ -10,7 +10,7 @@ from test_resident_core import APP, OBJ, OTHER, c
 
 PROP='50000000-0000-4000-8000-000000000054'
 GET='50000000-0000-4000-8000-000000000055'
-SET='50000000-0000-4000-8000-000000000056'
+SET='50000000-0000-4000-8000-000000000053'
 
 class PropertyCases(unittest.TestCase):
     def setUp(self):
@@ -36,6 +36,9 @@ class PropertyCases(unittest.TestCase):
         if self.fault=='existing':return parent
         if self.fault=='parent':p['parentId']=OTHER
         if self.fault=='wrong-get':nodes[GET]['nativeTypeId']=c.METHOD
+        if self.fault=='extra-accessor':
+            extra='90000000-0000-4000-8000-000000000001'
+            nodes[extra]=dict(nodes[SET],objectId=extra)
         if self.fault=='set-text':nodes[SET]['implementation']='// user'
         if self.fault=='set-language':nodes[SET]['embeddedObjectTypes']=[]
         if self.fault=='extra':nodes[OTHER]['declaration']+='// unrelated'
@@ -57,9 +60,9 @@ class PropertyCases(unittest.TestCase):
             getImplementation=u'// 读回 😀\r\nCount := 1;',expectedParentHash=parent['contentHash'],
             expectedSnapshot=parent['snapshot'],expectedDiskHash=parent['diskHash'],expectedResidentVersion=parent['residentVersion'])
 
-    def edit(self,**overrides):
-        obj=self.call('read',dict(objectId=GET))['data']
-        a=dict(objectType='property_get',objectId=GET,parentId=PROP,fbId=OBJ,expectedHash=obj['contentHash'],
+    def edit(self,target=GET,**overrides):
+        obj=self.call('read',dict(objectId=target))['data']
+        a=dict(objectType=obj['objectType'],objectId=target,parentId=PROP,fbId=OBJ,expectedHash=obj['contentHash'],
             expectedResidentVersion=obj['residentVersion'],expectedPropertyHash=obj['propertyContentHash'],
             expectedAccessorVersion=obj['accessorVersion'],expectedSnapshot=obj['snapshot'],expectedDiskHash=obj['diskHash'],
             declaration=obj['declaration'],implementation=obj['implementation'])
@@ -91,8 +94,51 @@ class PropertyCases(unittest.TestCase):
         self.assertEqual((self.factories,self.n.saves),(1,1))
         # An existing Set must never be removed or treated as a read-only Get.
         n=self.n.state['nodes'];n[SET]=dict(n[GET],objectId=SET,path=n[PROP]['path']+['Set'])
-        self.assertEqual(self.call('read',dict(objectId=GET))['status'],'conflict')
+        self.assertFalse(self.call('read',dict(objectId=GET))['data']['readOnly'])
+        self.assertEqual(self.call('read',dict(objectId=SET))['data']['objectType'],'property_set')
         self.assertEqual(self.removed,[SET])
+
+    def writable(self):
+        a=self.args();a.update(propertyMode='read-write',setDeclaration='VAR\r\nEND_VAR',setImplementation='x := Count;')
+        return a
+
+    def test_writable_create_and_edit_each_side(self):
+        a=self.writable();r=self.call('create_property',a)
+        self.assertEqual(r['status'],'succeeded',r)
+        self.assertEqual((r['data']['getter']['objectId'],r['data']['setter']['objectId']),(GET,SET))
+        self.assertEqual(self.removed,[])
+        self.assertNotIn('accessor-cleanup.json',self.base.f.records)
+        self.assertNotIn('accessor-removal-intent.json',self.base.f.records)
+        for target,other,text in [(SET,GET,u'x := Count + 1; // 中文😀'),(GET,SET,'Count := x;')]:
+            original=copy.deepcopy(self.n.state['nodes'])
+            changed=self.edit(target,implementation=text)
+            self.assertEqual(changed['status'],'succeeded',changed)
+            original[target]['implementation']=text
+            self.assertEqual(self.n.state['nodes'],original)
+            self.assertEqual(self.call('read',dict(objectId=target))['data']['implementation'],text)
+            self.assertEqual(self.edit(target)['data']['saveCalls'],0)
+            wrong=self.edit(target,objectId=other)
+            self.assertEqual(wrong['status'],'conflict')
+            for key in ('expectedPropertyHash','expectedAccessorVersion','expectedSnapshot'):
+                self.assertEqual(self.edit(target,**{key:'f'*64})['status'],'conflict')
+        self.assertEqual((self.factories,self.n.saves),(1,3))
+
+    def test_writable_factory_and_permission_failures(self):
+        for fault in ('get-only','extra-accessor','set-text','set-language','wrong-get','race'):
+            self.setUp();a=self.writable();self.fault=fault
+            result=self.call('create_property',a)
+            self.assertEqual((result['status'],self.factories,self.removed,self.n.saves),('unknown',1,[],0),fault)
+        for denied in (OBJ,GET,SET):
+            self.setUp();a=self.writable()
+            def permission(oid,creating=False):
+                if oid==denied:raise c.Rejection('Permission denied')
+            self.n.method_permission=permission
+            result=self.call('create_property',a)
+            self.assertEqual(result['status'],'conflict' if denied==OBJ else 'unknown',denied)
+            self.assertEqual((self.n.saves,self.removed),(0,[]))
+        self.setUp();a=self.writable();self.n.fail_write=True
+        result=self.call('create_property',a)
+        self.assertEqual((result['status'],self.n.saves,self.removed),('unknown',0,[]))
 
     def test_same_name_different_fb_does_not_identify_get(self):
         self.assertEqual(self.call('create_property',self.args())['status'],'succeeded')

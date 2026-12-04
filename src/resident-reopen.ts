@@ -4,7 +4,7 @@ import os from 'node:os';
 import {DomainError} from './contracts.js';
 import {type Store,type Session,type Operation,readJson,canonical,digest,pathKey} from './storage.js';
 import {probeProcess,sameProcess,validProcessIdentity,type ProcessProbe} from './lease-process.js';
-import {residentHash,residentDependencies,verifyResidentCompletion,verifyResidentResult} from './resident.js';
+import {residentHash,residentDependencies,residentPropertyTree,verifyResidentCompletion,verifyResidentResult} from './resident.js';
 import {SAVE_POLICY,verifyRegistrationPreserved} from './resident-save.js';
 import {residentDisk,guardSavedFileReopen} from './resident-saved.js';
 export type ReadPendingOperations=(launchId?:string,priorSession?:Session,includeNonresident?:boolean)=>Promise<Operation[]>;
@@ -118,6 +118,7 @@ async function checkSavedStep(op:Operation,req:any,result:any,check:any,ipc:stri
   if(op.response?.data?.[key]!==data[key])throw Error('Published operation differs from the native result: '+key);
  }
  const before=await get('before'),deps=residentDependencies(before.state),version=residentHash({dependencies:deps,diskHash:req.diskHash});
+ if(edit&&!residentPropertyTree(before.state,req.args.parentId,req.args.applicationId).readOnly)throw Error('Saved-file reopen requires a read-only Property');
  await checkBoundDispatch(op,req,result,check,ipc,root,anchor,read,command,create?{...op.args,expectedResidentVersion:version}:op.args);
  if(before.diskHash!==req.diskHash||pathKey(before.state.projectPath)!==pathKey(req.projectPath)||progress.state&&!equal(progress.state,before.state))
   throw Error('Previous final state differs from the next request snapshot');

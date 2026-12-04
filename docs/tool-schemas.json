@@ -1,5 +1,5 @@
 {
-  "serverVersion": "0.54.1",
+  "serverVersion": "0.55.0",
   "contractVersion": "1.0.0",
   "toolCount": 38,
   "tools": [
@@ -13687,7 +13687,7 @@
             "pattern": "^[a-f0-9]{64}$"
           },
           "expectedResidentVersion": {
-            "description": "resident模式从当前object_read取值；绑定内存依赖与磁盘版本。根普通ST POU仅改实现；PUBLIC Method保留父、名称、访问和返回类型；只读Get绑定FB、Property与访问器版本。",
+            "description": "resident模式从当前object_read取值；绑定内存依赖与磁盘版本。根普通ST POU仅改实现；PUBLIC Method保留父、名称、访问和返回类型；Get/Set绑定FB、Property与访问器版本。",
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },

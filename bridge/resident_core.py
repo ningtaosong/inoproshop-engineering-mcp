@@ -635,7 +635,7 @@ def property_tree(state,pid,aid,factory=False):
         raise Rejection('Property identity, parent path or PUBLIC DINT header differs')
     children=sorted((n for n in nodes.values() if n['parentId']==pid),key=lambda n:n['objectId'])
     roles=sorted(n['path'][-1] for n in children)
-    if roles!=['Get'] and not (factory and roles==['Get','Set']):raise Rejection('Expected one Get on a read-only Property')
+    if roles not in (['Get'],['Get','Set']):raise Rejection('Expected Get or Get and Set on a native Property')
     rows=[]
     for child in children:
         if (child['applicationId']!=aid or child['nativeTypeId']!=ACCESSOR or child['path'][:-1]!=p['path']
@@ -650,16 +650,17 @@ def property_tree(state,pid,aid,factory=False):
 
 def property_data(state,oid,aid):
     r=state['nodes'].get(oid)
-    if not r or r['nativeTypeId'] not in (PROPERTY,ACCESSOR):raise Rejection('Expected a native Property or Get')
+    if not r or r['nativeTypeId'] not in (PROPERTY,ACCESSOR):raise Rejection('Expected a native Property or accessor')
     is_prop=r['nativeTypeId']==PROPERTY
     pid=oid if is_prop else r['parentId'];structure=property_tree(state,pid,aid);p=state['nodes'][pid]
-    if not is_prop and structure['accessors'][0]['objectId']!=oid:raise Rejection('Expected the verified native Get')
+    role=next((x['name'] for x in structure['accessors'] if x['objectId']==oid),None)
+    if not is_prop and role is None:raise Rejection('Accessor is outside the verified Property')
     impl='' if is_prop else r['implementation']
     return dict(objectId=oid,applicationId=aid,path=r['path'],nativeTypeId=r['nativeTypeId'],embeddedObjectTypes=r['embeddedObjectTypes'],
-                language='ST',objectType='property' if is_prop else 'property_get',hasImplementation=not is_prop,declaration=r['declaration'],
+                language='ST',objectType='property' if is_prop else 'property_get' if role=='Get' else 'property_set',hasImplementation=not is_prop,declaration=r['declaration'],
                 implementation=impl,contentHash=digest([normalize_source(r['declaration']),normalize_source(impl)]),parentId=r['parentId'],
                 parentPath=r['path'][:-1],fbId=p['parentId'],propertyId=pid,propertyPath=p['path'],propertyName=p['path'][-1],propertyType='DINT',
-                access='PUBLIC',readOnly=True,accessorVersion=digest(structure),accessorStructure=structure,propertyContentHash=digest([normalize_source(p['declaration']),'']),
+                access='PUBLIC',readOnly=structure['readOnly'],accessorVersion=digest(structure),accessorStructure=structure,propertyContentHash=digest([normalize_source(p['declaration']),'']),
                 propertyMetadataSource='native-property-accessor-tree-and-declaration')
 
 def readable_object(state,oid,aid):
@@ -806,7 +807,7 @@ class ResidentSession(object):
             command=request['command'];args=request['args']
             creating=command in ('create_pou','create_declaration','create_method','create_property')
             method_edit=command=='change' and args.get('objectType')=='method'
-            get_edit=command=='change' and args.get('objectType')=='property_get'
+            accessor_edit=command=='change' and args.get('objectType') in ('property_get','property_set')
             if command not in ('inspect','list','read','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
@@ -833,7 +834,7 @@ class ResidentSession(object):
                 selected=rows[offset:offset+limit]
                 data.update(objects=[dict((k,v) for k,v in r.items() if k not in ('declaration','implementation')) for r in selected],total=len(rows),complete=True,nextOffset=offset+len(selected) if offset+len(selected)<len(rows) else None,excluded=excluded)
             if command in ('read','change','add_struct_field','set_initializer'):
-                reader=property_data if get_edit else method_data if method_edit else readable_object if command=='read' else object_data
+                reader=property_data if accessor_edit else method_data if method_edit else readable_object if command=='read' else object_data
                 obj=reader(before,args['objectId'],aid);data.update(obj)
             if command in ('change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'):
                 insertion=None;planned=None
@@ -846,18 +847,23 @@ class ResidentSession(object):
                         raise Rejection('Method name collides with an existing direct child')
                     if command=='create_property':
                         h=property_header(args['declaration'],True)
+                        writable=args.get('propertyMode')=='read-write'
+                        if writable:
+                            if (not isinstance(args.get('setDeclaration'),string_types) or not getter_declaration_matches(args['setDeclaration'])
+                                or not isinstance(args.get('setImplementation'),string_types)):raise Rejection('Expected complete Set declaration and implementation')
+                        elif 'setDeclaration' in args or 'setImplementation' in args:raise Rejection('Read-only Property does not accept Set source')
                         if (not h or h['name'].lower()!=args['name'].lower() or args['propertyType']!='DINT' or args['access']!='PUBLIC'
-                            or args.get('propertyMode') not in (None,'read-only') or 'setDeclaration' in args or 'setImplementation' in args
+                            or args.get('propertyMode') not in (None,'read-only','read-write')
                             or not getter_declaration_matches(args['getDeclaration']) or not isinstance(args['getImplementation'],string_types)):
-                            raise Rejection('Expected a read-only PUBLIC DINT Property and Get source')
+                            raise Rejection('Expected PUBLIC DINT Property and source for the requested accessors')
                     self.adapter.method_file_writable()
                     self.adapter.method_permission(args['parentId'],creating=True)
-                elif get_edit:
-                    if (obj['objectType']!='property_get' or args['parentId']!=obj['propertyId'] or args['fbId']!=obj['fbId']
+                elif accessor_edit:
+                    if (obj['objectType']!=args['objectType'] or args['parentId']!=obj['propertyId'] or args['fbId']!=obj['fbId']
                         or args['expectedPropertyHash']!=obj['propertyContentHash'] or args['expectedAccessorVersion']!=obj['accessorVersion']
                         or args['expectedSnapshot']!=digest(deps) or args['expectedDiskHash']!=disk
                         or not getter_declaration_matches(args['declaration']) or not isinstance(args['implementation'],string_types)):
-                        raise Rejection('Get parent chain, versions or source differs')
+                        raise Rejection('Accessor parent chain, versions or source differs')
                     self.adapter.method_file_writable()
                     for key in ('fbId','propertyId','objectId'):self.adapter.method_permission(obj[key])
                 elif method_edit:
@@ -948,14 +954,14 @@ class ResidentSession(object):
                 self.publish('checkpoint.json',dict(request=request,state=before,diskHash=disk,residentVersion=version))
                 again=self.adapter.snapshot()
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
-                if dependencies(again)!=deps or ((creating or method_edit or get_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
+                if dependencies(again)!=deps or ((creating or method_edit or accessor_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
                 if (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action=args['action'] if command=='set_initializer' else {'add_struct_field':'add-struct-field','create_property':'create-property','change':'replace-get-text' if get_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
+                    action=args['action'] if command=='set_initializer' else {'add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     elif command=='change':expected['nodes'][args['objectId']].update(implementation=args['implementation'],declaration=args['declaration'])
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
@@ -979,15 +985,17 @@ class ResidentSession(object):
                         self.adapter.method_permission(oid,creating=True)
                         getter=next(r['objectId'] for r in rows if r['name']=='Get')
                         setter=next((r['objectId'] for r in rows if r['name']=='Set'),None)
-                        if setter is not None:
-                            self.adapter.method_permission(setter)
+                        if writable and setter is None:raise ValueError('Factory omitted requested Set')
+                        if setter is not None:self.adapter.method_permission(setter)
+                        if setter is not None and not writable:
                             if self.adapter.snapshot()!=factory or self.disk_hash()!=disk:raise ValueError('Native defaults changed before Set removal')
                             self.admission()
                             self.publish('accessor-removal-intent.json',dict(propertyId=oid,setId=setter,requestHash=digest(request)))
                             self.adapter.remove_factory_set(setter)
                             del baseline['nodes'][setter]
-                        cleaned=self.adapter.snapshot();self.publish('accessor-cleanup.json',dict(state=cleaned,removedSetId=setter))
-                        if cleaned!=baseline:raise ValueError('Default accessor cleanup changed unexpected project state')
+                        current=self.adapter.snapshot()
+                        if current!=baseline or self.disk_hash()!=disk:raise ValueError('Native Property/accessors changed before source write')
+                        if not writable:self.publish('accessor-cleanup.json',dict(state=current,removedSetId=setter))
                         self.adapter.method_permission(getter)
                         self.adapter.replace_declaration(oid,args['declaration'])
                         self.adapter.replace_declaration(getter,args['getDeclaration'])
@@ -995,6 +1003,11 @@ class ResidentSession(object):
                         expected['nodes'][oid]=dict(p,declaration=args['declaration'])
                         expected['nodes'][getter]=dict(factory['nodes'][getter],declaration=args['getDeclaration'],implementation=args['getImplementation'])
                         baseline['nodes'][getter]=expected['nodes'][getter]
+                        if writable:
+                            self.adapter.replace_declaration(setter,args['setDeclaration'])
+                            self.adapter.replace_implementation(setter,args['setImplementation'])
+                            expected['nodes'][setter]=dict(factory['nodes'][setter],declaration=args['setDeclaration'],implementation=args['setImplementation'])
+                            baseline['nodes'][setter]=expected['nodes'][setter]
                     elif creating:
                         if is_method:oid=self.adapter.create_method(args['parentId'],args)
                         elif is_pou:oid=self.adapter.create_root_pou(aid,args)
@@ -1021,7 +1034,7 @@ class ResidentSession(object):
                         expected['nodes'][oid]=dict(factory['nodes'][oid],declaration=args['declaration'],implementation=args['implementation'] if is_pou or is_method else None)
                     else:
                         oid=args['objectId']
-                        if method_edit or get_edit:
+                        if method_edit or accessor_edit:
                             if args['declaration']!=obj['declaration']:self.adapter.replace_declaration(oid,args['declaration'])
                             if args['implementation']!=obj['implementation']:self.adapter.replace_implementation(oid,args['implementation'])
                         elif planned is not None:self.adapter.replace_declaration(oid,planned)
@@ -1031,7 +1044,7 @@ class ResidentSession(object):
                     if creating:
                         baseline['nodes'][oid]=expected['nodes'][oid]
                         if after!=baseline:raise ValueError('POU source or other project state changed')
-                    if method_edit or get_edit:
+                    if method_edit or accessor_edit:
                         expected_state=dict(before,nodes=dict(before['nodes']))
                         expected_state['nodes'][oid]=expected['nodes'][oid]
                         if after!=expected_state:raise ValueError('Method edit changed other project state')
@@ -1062,11 +1075,13 @@ class ResidentSession(object):
                     receipt=dict(scheme=request['savePolicy'],requestHash=digest(request),callHash=digest(call),returnedHash=digest(returned),firstReadHash=digest(first),secondReadHash=digest(second),beforeDiskHash=disk,afterDiskHash=second['diskHash'],projectHandle=after['projectHandle'],projectPath=after['projectPath'],snapshot=digest(actual),scope='all current unsaved project contents',reopened=False)
                     self.publish('save-receipt.json',receipt)
                     disk=second['diskHash'];self.edits+=1
-                    reader=property_data if get_edit or command=='create_property' else method_data if method_edit or command=='create_method' else object_data
+                    reader=property_data if accessor_edit or command=='create_property' else method_data if method_edit or command=='create_method' else object_data
                     data.update(reader(second['state'],oid,aid),snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
                     if creating:
                         data.update(created=True,parentId=args['parentId'],name=args['name'],beforeSnapshot=args['expectedSnapshot'])
-                        if command=='create_property':data['getter']=property_data(second['state'],getter,aid)
+                        if command=='create_property':
+                            data['getter']=property_data(second['state'],getter,aid)
+                            if writable:data['setter']=property_data(second['state'],setter,aid)
                         if is_method or command=='create_property':data['beforeParentHash']=parent['contentHash']
                         if is_pou:
                             data.update(pouType=args['pouType'],pouTypeSource='native-pou-type-id-and-declaration-header')
