@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {canonical,readJson} from './storage.js';
 import {residentObject} from './resident.js';
-import {configuredIntervalMs,taskConfigurationVersion,validateTaskPatch} from './task-config.js';
+import {configuredIntervalMs,taskCallInventoryView,taskConfigurationVersion,validateTaskPatch} from './task-config.js';
 
 const taskFields=['kind_of_task','priority','interval','interval_unit','event_pou_guid','event','external_event','core_binding','parent_synchron_task'];
 const watchdogFields=['enabled','time','time_unit','sensitivity'];
@@ -78,9 +78,9 @@ export async function verifyTaskSetters(directory:string,actions:ReturnType<type
 
 // Reconstruct the allowed changes from the typed factory defaults. The
 // factory and the first call have distinct native identities.
-export async function verifyTaskCreate(before:any,after:any,a:any,directory:string){
-  const [order,boundOrder,context,boundContext,factory,period]=await Promise.all(
-    ['task-order','task-bound-order','task-context','task-bound-context','factory','task-period'].map(n=>readJson(path.join(directory,n+'.json'))));
+export async function verifyTaskBinding(before:any,after:any,a:any,directory:string,creating:boolean){
+  const [order,boundOrder,context,boundContext]=await Promise.all(
+    ['task-order','task-bound-order','task-context','task-bound-context'].map(n=>readJson(path.join(directory,n+'.json'))));
   const same=(x:unknown,y:unknown)=>canonical(x)===canonical(y);
   const prior=residentTaskInventory(before,a,order),aid=a.applicationId,cfg=a.taskConfigurationId;
   const nodes=Object.values<any>(before.nodes),appPath=prior.applicationPath,config=before.nodes[cfg];
@@ -93,34 +93,48 @@ export async function verifyTaskCreate(before:any,after:any,a:any,directory:stri
     throw Error('Native AM610 or root task configuration identity differs');
   if(!prior.coverageComplete||taskConfigurationVersion(prior)!==a.expectedTaskVersion||
      prior.tasks.some(t=>before.nodes[t.taskId].nativeTypeId!==taskType||before.nodes[t.taskId].parentId!==cfg||!same(t.path.slice(0,-1),config.path))||
-     nodes.some(n=>n.parentId===cfg&&n.path.at(-1).toLowerCase()===a.name.toLowerCase()))throw Error('Task inventory, name or version differs');
-  const cyclic=prior.tasks.find(t=>t.rawFields.kind_of_task==='Cyclic'&&before.nodes[t.taskId].taskFields.kind_of_task.kind==='enum');
+     creating&&nodes.some(n=>n.parentId===cfg&&n.path.at(-1).toLowerCase()===a.name.toLowerCase()))throw Error('Task inventory, name or version differs');
+  const cyclic=prior.tasks.find(t=>(creating||t.taskId===a.taskId)&&t.rawFields.kind_of_task==='Cyclic'&&before.nodes[t.taskId].taskFields.kind_of_task.kind==='enum');
   const p=residentObject(before,a.programId,aid),label=p.path.at(-1);
   if(!cyclic||before.nodes[p.objectId].parentId!==aid||p.contentHash!==a.expectedProgramHash||
      !prior.programs.some(r=>r.objectId===p.objectId)||nodes.filter(n=>n.nativeTypeId===pouType&&n.applicationId===aid&&n.path.at(-1).toLowerCase()===label.toLowerCase()).length!==1)
     throw Error('Cyclic source or unique root ST PROGRAM differs');
-  const id=factory.objectId,n=factory.state.nodes[id],expected=structuredClone(before);
-  if(!same(Object.keys(n).sort(),['applicationId','calls','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path','taskFields','watchdog'])||
-     Object.hasOwn(expected.nodes,id)||n.objectId!==id||n.nativeTypeId!==taskType||n.parentId!==cfg||n.applicationId!==aid||
-     !same(n.path,[...config.path,a.name])||n.declaration!==null||n.implementation!==null||!same(n.embeddedObjectTypes,[])||!same(n.calls,[]))
-    throw Error('Factory did not return the new empty task');
-  taskRow(n); // Read all factory default fields and watchdog before accepting them.
-  const added=structuredClone(n);
-  expected.nodes[id]=added;
-  if(!same(expected,factory.state))throw Error('Task factory changed other project state');
-  added.taskFields.kind_of_task=before.nodes[cyclic.taskId].taskFields.kind_of_task;
-  added.taskFields.interval.value='t#'+a.intervalMs+'ms';
-  if(added.taskFields.interval.kind!=='text'||added.taskFields.interval_unit.value!=='ms'||!same(expected,period))
-    throw Error('Task period or factory defaults differ');
+  const expected=structuredClone(before);
+  let id:string;
+  if(creating){
+    const [factory,period]=await Promise.all(['factory','task-period'].map(n=>readJson(path.join(directory,n+'.json'))));
+    id=factory.objectId;
+    const n=factory.state.nodes[id];
+    if(!same(Object.keys(n).sort(),['applicationId','calls','declaration','embeddedObjectTypes','implementation','nativeTypeId','objectId','parentId','path','taskFields','watchdog'])||
+       Object.hasOwn(expected.nodes,id)||n.objectId!==id||n.nativeTypeId!==taskType||n.parentId!==cfg||n.applicationId!==aid||
+       !same(n.path,[...config.path,a.name])||n.declaration!==null||n.implementation!==null||!same(n.embeddedObjectTypes,[])||!same(n.calls,[]))
+      throw Error('Factory did not return the new empty task');
+    taskRow(n); // Read all factory default fields and watchdog before accepting them.
+    const added=structuredClone(n);
+    expected.nodes[id]=added;
+    if(!same(expected,factory.state))throw Error('Task factory changed other project state');
+    added.taskFields.kind_of_task=before.nodes[cyclic.taskId].taskFields.kind_of_task;
+    added.taskFields.interval.value='t#'+a.intervalMs+'ms';
+    if(added.taskFields.interval.kind!=='text'||added.taskFields.interval_unit.value!=='ms'||!same(expected,period))
+      throw Error('Task period or factory defaults differ');
+  }else{
+    id=a.taskId;
+    if(!taskCallInventoryView(prior)||cyclic.rawCalls.some(([name]:string[])=>
+      !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(name)||name.split('.').at(-1)!.toLowerCase()===label.toLowerCase()))
+      throw Error('Incomplete call inventory, unresolved name or existing target');
+  }
   const extra=Object.keys(after.nodes).filter(k=>!Object.hasOwn(expected.nodes,k));
-  if(extra.length!==1)throw Error('Expected a single first call node');
-  const callId=extra[0];added.calls=[[label,'']];
-  expected.nodes[callId]={objectId:callId,parentId:id,applicationId:aid,path:[...n.path,label],
+  if(extra.length!==1)throw Error('Expected a single new call node');
+  const callId=extra[0],task=expected.nodes[id],orderIndex=task.calls.length;
+  task.calls.push([label,'']);
+  expected.nodes[callId]={objectId:callId,parentId:id,applicationId:aid,path:[...task.path,label],
     nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',declaration:null,implementation:null,embeddedObjectTypes:[]};
-  if(!same(expected,after))throw Error('First call or preserved project state differs');
+  if(!same(expected,after))throw Error('Appended call or preserved project state differs');
   const current=residentTaskInventory(after,a,boundOrder),version=taskConfigurationVersion(current);
-  return {projectId:a.projectId,applicationId:aid,taskId:id,taskConfigurationId:cfg,created:true,intervalMs:a.intervalMs,
-    before:prior,after:current,task:current.tasks.find(t=>t.taskId===id),program:{objectId:p.objectId,applicationId:aid,path:p.path,contentHash:p.contentHash},
-    controller:context.controller,taskConfigurationPath:config.path,calls:[{order:0,applicationId:aid,programId:p.objectId,raw:[label,'']}],
+  const result={projectId:a.projectId,applicationId:aid,taskId:id,taskConfigurationId:cfg,before:prior,after:current,
+    program:{objectId:p.objectId,applicationId:aid,path:p.path,contentHash:p.contentHash},controller:context.controller,taskConfigurationPath:config.path,
     configurationVersion:version,taskConfigurationVersion:version,configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false};
+  const call={order:orderIndex,programId:p.objectId,raw:[label,'']};
+  return creating?{...result,created:true,intervalMs:a.intervalMs,task:current.tasks.find(t=>t.taskId===id),calls:[{...call,applicationId:aid}]}:
+    {...result,afterAppend:current,appendedCall:call,programEmbeddedObjectTypes:before.nodes[p.objectId].embeddedObjectTypes};
 }

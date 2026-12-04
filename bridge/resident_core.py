@@ -305,7 +305,11 @@ class NativeProjectAdapter(object):
         controller=dict(type=int(ident.type),id=text_type(ident.id),version=text_type(ident.version))
         if controller!=dict(type=4102,id='10f4 0002',version='3.5.11.11'):raise Rejection('Expected supported AM610 controller')
         config=self.objects[configs[0]]
-        if not callable(getattr(config,'create_task',None)):raise Rejection('Native task factory unavailable')
+        if 'taskId' in args:
+            task=self.objects[args['taskId']]
+            if (not task.is_task or guid(task.parent.guid)!=configs[0] or
+                not callable(getattr(task.pous,'add',None))):raise Rejection('Native task call collection unavailable')
+        elif not callable(getattr(config,'create_task',None)):raise Rejection('Native task factory unavailable')
         return dict(controller=controller,deviceId=devices[0],configurationId=configs[0])
 
     def create_task(self,config_id,name):
@@ -319,7 +323,7 @@ class NativeProjectAdapter(object):
         task.kind_of_task=self.objects[cyclic_id].kind_of_task
         task.interval='t#%dms'%interval
 
-    def bind_first_call(self,oid,name):
+    def append_task_call(self,oid,name):
         self.objects[oid].pous.add(name,'')
 
     def move_object(self,oid,parent_id):
@@ -805,14 +809,17 @@ TASK_TYPE='98a2708a-9b18-4f31-82ed-a1465b24fa2d'
 TASK_CONFIG_TYPE='ae1de277-a207-4a28-9efb-456c06bd52f3'
 TASK_CALL_TYPE='413e2a7d-adb1-4d2c-be29-6ae6e4fab820'
 
-def task_create_target(state,args,inventory):
-    aid=args['applicationId'];nodes=state['nodes'];cfg=args['taskConfigurationId'];name=args['name']
-    if (not re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,62}\Z',name) or type(args['intervalMs']) not in int_types or not 1<=args['intervalMs']<=60000 or
-        not inventory['coverageComplete'] or task_version(inventory)!=args['expectedTaskVersion']):raise Rejection('Invalid new task input, inventory or version')
+def task_binding_target(state,args,inventory,creating):
+    aid=args['applicationId'];nodes=state['nodes'];cfg=args['taskConfigurationId']
+    if not inventory['coverageComplete'] or task_version(inventory)!=args['expectedTaskVersion']:raise Rejection('Task inventory or version differs')
     configs=[n for n in nodes.values() if n['nativeTypeId']==TASK_CONFIG_TYPE and n['parentId']==aid]
     if len(configs)!=1 or configs[0]['objectId']!=cfg or configs[0]['applicationId']!=aid or configs[0]['path'][:-1]!=nodes[aid]['path']:
         raise Rejection('Expected unique root task configuration')
-    if any(n['parentId']==cfg and n['path'][-1].lower()==name.lower() for n in nodes.values()):raise Rejection('Task name already in use')
+    if creating:
+        name=args['name']
+        if not re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,62}\Z',name) or type(args['intervalMs']) not in int_types or not 1<=args['intervalMs']<=60000:
+            raise Rejection('Invalid new task name or interval')
+        if any(n['parentId']==cfg and n['path'][-1].lower()==name.lower() for n in nodes.values()):raise Rejection('Task name already in use')
     cyclic=[]
     for t in inventory['tasks']:
         n=nodes[t['taskId']]
@@ -824,6 +831,11 @@ def task_create_target(state,args,inventory):
     definitions=[n['objectId'] for n in nodes.values() if n['nativeTypeId']==POU and n['applicationId']==aid and n['path'][-1].lower()==label]
     if (definitions!=[args['programId']] or program['contentHash']!=args['expectedProgramHash'] or
         dict(objectId=program['objectId'],path=program['path']) not in inventory['programs']):raise Rejection('Expected unique current root ST PROGRAM')
+    if not creating:
+        if args['taskId'] not in cyclic:raise Rejection('Expected an existing native Cyclic task')
+        for call,comment in nodes[args['taskId']]['calls']:
+            if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z',call):raise Rejection('Existing call name cannot be resolved')
+            if call.split('.')[-1].lower()==label:raise Rejection('Target PROGRAM already occurs in task')
     return dict((k,program[k]) for k in ('objectId','applicationId','path','contentHash')),cyclic[0]
 
 def task_factory_state(before,factory,oid,args):
@@ -847,10 +859,10 @@ def task_bound_state(period,bound,oid,program):
     new=set(bound['nodes'])-set(period['nodes'])
     if len(new)!=1:raise ValueError('Expected one native task-call node')
     call_id=new.pop();name=program['path'][-1]
-    expected=copy.deepcopy(period);task=expected['nodes'][oid];task['calls']=[[name,'']]
+    expected=copy.deepcopy(period);task=expected['nodes'][oid];task['calls'].append([name,''])
     expected['nodes'][call_id]=dict(objectId=call_id,parentId=oid,applicationId=program['applicationId'],path=task['path']+[name],
         nativeTypeId=TASK_CALL_TYPE,declaration=None,implementation=None,embeddedObjectTypes=[])
-    if bound!=expected:raise ValueError('First call binding or retained project state differs')
+    if bound!=expected:raise ValueError('Appended call or retained project state differs')
     return expected
 
 def created_task_result(before,after,task_id,args,program,controller,disk):
@@ -1123,7 +1135,7 @@ class ResidentSession(object):
             method_edit=command=='change' and args.get('objectType')=='method'
             accessor_edit=command=='change' and args.get('objectType') in ('property_get','property_set')
             organizing=command in ('create_folder','move_object');moving=command=='move_object'
-            task_update=command=='task_update';task_create=command=='task_create';task_write=task_update or task_create
+            task_update=command=='task_update';task_create=command=='task_create';task_binding=command in ('task_create','task_call_append');task_write=task_update or task_binding
             if not organizing and not task_write and command not in ('inspect','list','read','structure','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
@@ -1163,9 +1175,9 @@ class ResidentSession(object):
                 obj=reader(before,args['objectId'],aid);data.update(obj)
             if organizing or task_write or command in ('change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'):
                 insertion=None;planned=None
-                if task_create:
+                if task_binding:
                     if args['expectedDiskHash']!=disk:raise Rejection('Task disk version differs')
-                    program,cyclic_id=task_create_target(before,args,inventory)
+                    program,cyclic_id=task_binding_target(before,args,inventory,task_create)
                     context=self.adapter.task_factory_context(before,args)
                     self.adapter.method_file_writable()
                     self.publish('task-context.json',context)
@@ -1302,7 +1314,7 @@ class ResidentSession(object):
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
                 folder_edit=command=='change' and args.get('objectType') is None and before['nodes'][args['objectId']]['parentId']!=aid
                 if dependencies(again)!=deps or ((task_write or organizing or creating or method_edit or accessor_edit or folder_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
-                if task_create and self.adapter.task_factory_context(again,args)!=context:raise Rejection('Task factory context changed before dispatch')
+                if task_binding and self.adapter.task_factory_context(again,args)!=context:raise Rejection('Task factory context changed before dispatch')
                 if (task_update and not changes) or (moving and args['sourceParentId']==args['targetParentId']) or (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
@@ -1311,7 +1323,7 @@ class ResidentSession(object):
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action=args['action'] if command=='set_initializer' else {'task_create':'create-task','task_update':'update-task-config','create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
+                    action=args['action'] if command=='set_initializer' else {'task_create':'create-task','task_call_append':'append-task-call','task_update':'update-task-config','create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     elif command=='change':expected['nodes'][args['objectId']].update(implementation=args['implementation'],declaration=args['declaration'])
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
@@ -1331,7 +1343,10 @@ class ResidentSession(object):
                         period=self.adapter.snapshot();self.publish('task-period.json',period)
                         task_period_state(factory,period,oid,cyclic_id,args['intervalMs'])
                         phase='bind-first-call'
-                        self.adapter.bind_first_call(oid,program['path'][-1])
+                        self.adapter.append_task_call(oid,program['path'][-1])
+                    elif command=='task_call_append':
+                        oid=args['taskId']
+                        self.adapter.append_task_call(oid,program['path'][-1])
                     elif task_update:
                         oid=args['taskId'];expected_state=copy.deepcopy(before)
                         for field,value in changes:
@@ -1417,8 +1432,8 @@ class ResidentSession(object):
                         else:self.adapter.replace_implementation(oid,args['implementation'])
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
-                    if task_create:
-                        expected=dependencies(task_bound_state(period,after,oid,program))
+                    if task_binding:
+                        expected=dependencies(task_bound_state(period if task_create else before,after,oid,program))
                         observed_context=self.adapter.task_factory_context(after,args)
                         self.publish('task-bound-context.json',observed_context)
                         if observed_context!=context:raise ValueError('Task configuration or controller changed after binding')
@@ -1456,14 +1471,14 @@ class ResidentSession(object):
                     reads=[]
                     for label in ('first','second'):
                         read=self.adapter.saved_snapshot();read['diskHash']=self.disk_hash()
-                        if task_create:read['taskContext']=self.adapter.task_factory_context(read['state'],args)
+                        if task_binding:read['taskContext']=self.adapter.task_factory_context(read['state'],args)
                         self.publish('save-read-'+label+'.json',read);reads.append(read)
                     first,second=reads
                     for read in reads:
                         dependencies(read['state'])
                         if read['dirtyBefore'] is not False or read['dirtyAfter'] is not False or build_state_view(read['state'])!=build_state_view(after) or read['diskHash']==disk:raise ValueError('Save returned without confirmed current state/file change')
                         if task_write and read['state']!=after:raise ValueError('Saved task state or open project ownership differs')
-                        if task_create and read['taskContext']!=context:raise ValueError('Saved task configuration or controller ownership differs')
+                        if task_binding and read['taskContext']!=context:raise ValueError('Saved task configuration or controller ownership differs')
                     if first['diskHash']!=second['diskHash'] or self.disk_hash()!=second['diskHash']:raise ValueError('Saved file version changed during verification')
                     receipt=dict(scheme=request['savePolicy'],requestHash=digest(request),callHash=digest(call),returnedHash=digest(returned),firstReadHash=digest(first),secondReadHash=digest(second),beforeDiskHash=disk,afterDiskHash=second['diskHash'],projectHandle=after['projectHandle'],projectPath=after['projectPath'],snapshot=digest(actual),scope='all current unsaved project contents',reopened=False)
                     self.publish('save-receipt.json',receipt)
@@ -1475,6 +1490,12 @@ class ResidentSession(object):
                         result_object=dict(after=current_inventory,configurationVersion=current_version,taskConfigurationVersion=current_version)
                         if task_create:
                             result_object.update(created_task_result(inventory,current_inventory,oid,args,program,context['controller'],disk))
+                        elif task_binding:
+                            result_object.update(taskId=oid,taskConfigurationId=args['taskConfigurationId'],program=program,
+                                controller=context['controller'],taskConfigurationPath=before['nodes'][oid]['path'][:-1],
+                                programEmbeddedObjectTypes=before['nodes'][program['objectId']]['embeddedObjectTypes'],
+                                before=inventory,afterAppend=task_inventory(after,args,task_order),savedDiskHash=disk,
+                                appendedCall=dict(order=len(before['nodes'][oid]['calls']),programId=program['objectId'],raw=[program['path'][-1],'']))
                     else:result_object=organization_result(second['state'],args,oid,moving,True,prior_structure) if organizing else reader(second['state'],oid,aid)
                     data.update(result_object,snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
                     if creating:

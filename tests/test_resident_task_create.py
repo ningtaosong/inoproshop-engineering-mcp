@@ -28,7 +28,7 @@ class TaskCreateCases(unittest.TestCase):
             controller=dict(type=4102,id='10f4 0002',version='3.5.11.11'))
         self.native.create_task=self.create
         self.native.initialize_task=self.period
-        self.native.bind_first_call=self.bind
+        self.native.append_task_call=self.bind
 
     def create(self,cfg,name):
         self.calls.append('create')
@@ -135,7 +135,7 @@ class TaskCreateCases(unittest.TestCase):
             self.assertRaises(ValueError,adapter.create_task,CFG,'Proof');setattr(task,k,original)
         adapter.objects[NEW]=task;adapter.initialize_task(NEW,OBJ,50)
         self.assertIs(task.kind_of_task,old.kind_of_task);self.assertEqual(task.interval,'t#50ms')
-        adapter.bind_first_call(NEW,'Logic');self.assertEqual(task.pous,[('Logic','')])
+        adapter.append_task_call(NEW,'Logic');self.assertEqual(task.pous,[('Logic','')])
 
     def test_public_controller_or_configuration_changes_during_creation(self):
         device_id='30000000-0000-4000-8000-000000000008'
@@ -156,7 +156,7 @@ class TaskCreateCases(unittest.TestCase):
             if stage=='binding':
                 def bind(oid,name):
                     self.bind(oid,name);ident.version='changed after bind'
-                self.native.bind_first_call=bind
+                self.native.append_task_call=bind
             else:
                 save=self.native.on_save
                 def changed():

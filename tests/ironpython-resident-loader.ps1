@@ -29,12 +29,14 @@ sys.modules['resident_core'] = module
 
 import test_resident_organization as organization
 import test_resident_task_create as tasks
-for imported in (organization.c, tasks.c):
+import test_resident_task_call_append as append
+for imported in (organization.c, tasks.c, append.c):
     assert imported.ResidentSession is core['ResidentSession']
     assert imported.NativeProjectAdapter is core['NativeProjectAdapter']
 suite = unittest.TestSuite()
 suite.addTest(organization.OrganizationCases('test_pages_are_bound_to_one_capture_and_complete_organization'))
 suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(tasks.TaskCreateCases))
+suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(append.TaskAppendCases))
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful():
     raise AssertionError('Resident loader regression failed')
