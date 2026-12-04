@@ -4,7 +4,7 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.54.1 候选版，共 38 项工具。常驻工程可在 Application 根普通 ST 功能块下创建直接 PUBLIC DINT 只读属性，并编辑唯一 ST Get 的源码。实际修改读回后自动保存一次，工程保持打开。已有显式保存证据且文件身份、版本均匹配的限定会话可重新打开最后保存版本。[Property/Get 与重开验收](docs/resident-property-get-0541.md) · [PUBLIC void 或 DINT 方法](docs/resident-method-0530.md)
+main 当前为 0.55.0 候选版，共 38 项工具。常驻工程可在 Application 根普通 ST 功能块下创建直接 PUBLIC DINT 属性。默认创建只读 Get，显式 `read-write` 创建可分别读取、编辑的原生 Get 和 Set。实际修改经读回后在原路径自动保存一次，工程保持打开。[可写属性与任务调用验收](docs/resident-property-set-0550.md) · [只读属性与已保存版本重开条件](docs/resident-property-get-0541.md) · [PUBLIC 方法](docs/resident-method-0530.md)
 
 在常驻工程的 Application 根下，`declaration_create` 可创建全局变量表、普通结构体、普通枚举和一维定长 DINT 数组；`pou_create` 可创建 ST 程序、功能块和函数。每次创建自动保存到原路径，工程保持打开。[声明创建范围及验收](docs/resident-declaration-create-0520.md) · [ST POU 创建](docs/resident-pou-create-0510.md)
 

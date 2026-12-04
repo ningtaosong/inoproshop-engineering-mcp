@@ -1036,8 +1036,7 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&op.tool==='code_apply_change'&&a.objectType==='property_set')throw new ResidentRejectedBeforeDispatch();
-    if(residentActive&&!(op.tool==='property_create'&&a.propertyMode!=='read-write')&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','pou_create','declaration_create','method_create','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
+    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','pou_create','declaration_create','method_create','property_create','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);

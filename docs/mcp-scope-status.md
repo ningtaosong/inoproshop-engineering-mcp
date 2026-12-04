@@ -8,7 +8,7 @@
 
 ## 产品边界
 
-main 当前为 0.54.1 候选版，根普通 ST 功能块支持[直接 PUBLIC DINT 只读属性创建与 Get 编辑](resident-property-get-0541.md)，也支持[直接 PUBLIC 方法创建与修改](resident-method-0530.md)。Application 根 GVL、普通 STRUCT、普通 enum 及限定一维 DINT 数组可在常驻工程中创建并自动保存一次，编译须明确请求。[声明创建范围与验收](resident-declaration-create-0520.md) · [ST POU 创建](resident-pou-create-0510.md)
+main 当前为 0.55.0 候选版，根普通 ST 功能块支持[直接 PUBLIC DINT 可写属性创建及两侧源码编辑](resident-property-set-0550.md)，支持[直接 PUBLIC DINT 只读属性创建与 Get 编辑](resident-property-get-0541.md)，也支持[直接 PUBLIC 方法创建与修改](resident-method-0530.md)。Application 根 GVL、普通 STRUCT、普通 enum 及限定一维 DINT 数组可在常驻工程中创建并自动保存一次，编译须明确请求。[声明创建范围与验收](resident-declaration-create-0520.md) · [ST POU 创建](resident-pou-create-0510.md)
 
 从 0.50.0 起，常驻根 GVL 可编辑完整、非空的具名聚合初值，支持替换一个已有显式值或补写一个缺少显式值的直接字段。类型须为同一 Application 的根 STRUCT，全部直接字段均为普通 BOOL、DINT 或 TIME。补写时若该成员已有值，请求会被拒绝。[成员替换](resident-set-member-initializer-0490.md) · [成员补写与关闭取证边界](resident-add-member-initializer-0500.md) 常驻根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL 也支持同步修改已有单变量的类型和显式初值。[类型与初值同步修改](resident-variable-set-type-0480.md)
 
@@ -58,7 +58,7 @@ main 当前为 0.54.1 候选版，根普通 ST 功能块支持[直接 PUBLIC DIN
 | `pou_create` | 0.17 既有基线 | 根级 ST POU 创建；PROGRAM 不自动绑定任务，FUNCTION 返回类型有限定 |
 | `declaration_create` | 批处理已交付；0.52.0 已验证[常驻根声明创建](resident-declaration-create-0520.md#真实工程验收) | 根 GVL／结构体及[限定枚举](enum-dut.md)、[一维数组 DUT](array-dut.md) |
 | `method_create` | S2a 批处理已交付，0.53.0 已通过[常驻方法创建与修改验收](resident-method-0530.md) | 根普通 ST 功能块的直接 PUBLIC void 或 DINT 方法 |
-| `property_create` | S2b 批处理已交付；0.54.1 已验证常驻只读属性 | 根普通 ST 功能块的直接 PUBLIC DINT Property 和唯一 ST Get，支持创建和 Get 源码编辑。可写 Set 仍走批处理。[常驻工程与重开验收](resident-property-get-0541.md) · [批处理合同](properties.md) |
+| `property_create` | S2b 批处理已交付，0.54.1 支持常驻只读属性，0.55.0 已支持常驻可写属性 | 根普通 ST 功能块的直接 PUBLIC DINT 属性。省略模式创建只读 Get；显式 `read-write` 保留工厂创建的 Get 和 Set，可分别读取及编辑。[可写属性工程验收](resident-property-set-0550.md) · [只读属性与重开条件](resident-property-get-0541.md) · [批处理合同](properties.md) |
 | `code_apply_change` | 0.17 既有基线 | 受保护的限定源码修改，子对象范围见各专题，不是任意工程配置写入 |
 | `project_build` | 0.17 既有基线 | 实际离线编译及诊断；编译通过不是 PLC 运行验证 |
 | `variable_edit` | 原路线 S4，含后续细分动作 | [限定变量、初值、类型与聚合直接成员编辑](variable-edit.md)，S4b 未全部完成 |
@@ -79,7 +79,7 @@ main 当前为 0.54.1 候选版，根普通 ST 功能块支持[直接 PUBLIC DIN
 
 发布时的完整分类见[归档的剩余事项](readme-history-20261202.md#未完成功能与计划阶段)，不把已交付的清除覆盖、静态用法查询或调用替换继续列为未完成。执行顺序和范围变更规则只在 [agent.md 前部](../agent.md#当前路线与范围变更规则)集中维护；后续任务须明确要求先读最新 main 的 agent.md 与 README，规划文件不会自动注入运行时。
 
-1. 常驻变量的普通新增、FB 接口、类型与初值同步、聚合成员编辑，以及根 POU、根声明和直接 Method 已完成限定验收。main 已包含通过限定工程验证的常驻只读 Property/Get，下一子项为可写 Property/Set，随后依次推进其余对象组织、任务配置和库管理。更广变量类型、设备参数及其他离线能力按场景限定，读取提速列入整体发布后待办。见[当前路线](../agent.md#当前路线与范围变更规则)及[原结构体字段批处理记录](struct-field-add.md)。
+1. 常驻变量的普通新增、FB 接口、类型与初值同步、聚合成员编辑，以及根 POU、根声明和直接 Method 已完成限定验收。main 已包含通过限定工程验证的常驻只读 Property/Get，0.55.0 候选已合入并验证可写属性、两侧源码编辑及任务程序中的赋值与读取。随后依次推进其余对象组织、任务配置和库管理。更广变量类型、设备参数及其他离线能力按场景限定，读取提速列入整体发布后待办。见[当前路线](../agent.md#当前路线与范围变更规则)及[原结构体字段批处理记录](struct-field-add.md)。
 2. **受阻／暂缓：** S5 普通库移除须补精确原生选择与使用／反向依赖覆盖；S6b 设备添加须有实际对端连接器与父设备归属证明；S7 须有原生或明确受限的引用身份与覆盖，再评估安全重命名／删除。S8 任务移除须厂商修复或修正的公开接口，重排须可信公开行级操作；映射写入须有效 I/O Application、重复映射和输入变量写引用证据；PDO 须正常实例及可信当前配置读取入口。S8 只在有新证据时恢复，不反复扫描旧归档或通过写入绕过前提，不阻塞已交付的限定离线流程；但须在离线收尾中明确列为缺口，不能算完成或静默删出路线。
 3. **S9 在线后续：** 按2026-11-30决定，先完成约定离线功能清单及真实MCP／DSH验收、复核已知限制，再安排在线读取、运行值写入和Online Change。仍需测试PLC和独立授权，中途取得PLC不自动开工。不把离线完成扩大为所有可能接口穷尽，也不以编译通过替代运行证据。
 
