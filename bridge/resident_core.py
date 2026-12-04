@@ -29,6 +29,7 @@ except NameError:
 ST='3b83b776-fb25-43b8-99f2-3c507c9143fc'
 VAR_DECL='a9ed5b7e-75c5-4651-af16-d2c27e98cb94'
 POU='6f9dac99-8de1-4efc-8465-68ac443b7d08'
+FOLDER='738bea1e-99bb-4f04-90bb-a7a567e74e3a'
 TASK_FIELDS=('kind_of_task','priority','interval','interval_unit','event_pou_guid','event','external_event','core_binding','parent_synchron_task')
 class Conflict(ValueError):pass
 class Rejection(Conflict):pass
@@ -184,7 +185,7 @@ class NativeProjectAdapter(object):
 
     def snapshot(self):
         self.attempts['read']+=1
-        self._owned();nodes={};objects={};apps=[]
+        self._owned();nodes={};objects={};apps=[];order=[]
         def walk(parent,path,aid=None):
             for item in list(parent.get_children(False)):
                 oid=guid(item.guid)
@@ -198,6 +199,7 @@ class NativeProjectAdapter(object):
                 row['declaration']=source_text(item.textual_declaration.text) if item.has_textual_declaration else None
                 row['implementation']=source_text(item.textual_implementation.text) if item.has_textual_implementation else None
                 row['embeddedObjectTypes']=[guid(t) for t in item.embedded_object_types] if item.has_textual_implementation else []
+                if row['nativeTypeId']==FOLDER or getattr(item,'is_folder',False):row['isFolder']=item.is_folder is True
                 if bool(getattr(item,'is_task',False)):
                     row['taskFields']=dict((key,scalar(getattr(item,key))) for key in TASK_FIELDS)
                     row['watchdog']=dict((key,scalar(getattr(item.watchdog,key))) for key in ('enabled','time','time_unit','sensitivity'))
@@ -228,10 +230,10 @@ class NativeProjectAdapter(object):
                         refs.append(fields)
                     row['directLibraries']=refs
                 if len(nodes)>=10000:raise ValueError('Tree coverage exceeds resident bound')
-                nodes[oid]=row;objects[oid]=item;walk(item,here,app)
+                nodes[oid]=row;objects[oid]=item;order.append(oid);walk(item,here,app)
         walk(self.project,[])
         opened=dict((str(row['handle']),copy.deepcopy(row)) for row in self.last_ownership['all'])
-        self.objects=objects
+        self.objects=objects;self.node_order=order
         return dict(projectPath=source_text(self.project.path),projectHandle=self.handle,openedProjects=opened,applications=apps,nodes=nodes,thread=self.thread)
 
     def saved_snapshot(self):
@@ -241,6 +243,54 @@ class NativeProjectAdapter(object):
         last=self.project.dirty
         if type(first) is not bool or type(last) is not bool:raise ValueError('Native dirty evidence missing or not boolean')
         return dict(state=state,dirtyBefore=first,dirtyAfter=last)
+
+    def structure(self,state,args,disk):
+        rows=[];indices={};cap=args['maxNodes'];failures=[]
+        kinds={POU:'pou','ffbfa93a-b94d-45fc-a329-229860183b1d':'gvl','2db5746d-d284-4425-9f7f-2663a34b0ebc':'dut',
+               '413e2a7d-adb1-4d2c-be29-6ae6e4fab820':'program-call',FOLDER:'folder'}
+        for oid in self.node_order[:cap]:
+            n=state['nodes'][oid];pid=n['parentId'];kind=kinds.get(n['nativeTypeId'],'unknown')
+            basis='unconfirmed' if kind=='unknown' else 'native-type-id'
+            issues=[]
+            try:device=bool(self.objects[oid].is_device)
+            except Exception as error:
+                device=None;issues.append(dict(field='isDevice',reason=text_type(error)))
+            if oid in state['applications']:kind='application';basis='native-is_application'
+            if 'taskFields' in n:kind='task';basis='native-is_task'
+            if device:kind='device';basis='native-is_device'
+            indices[oid]=len(rows)
+            rows.append(dict(index=len(rows),parentIndex=indices[pid] if pid is not None else None,
+                objectId=oid,parentId=pid,nativeTypeId=n['nativeTypeId'],name=n['path'][-1],path=n['path'],pathComplete=True,
+                kind=kind,typeBasis=basis,isDevice=device,childrenRead=True,unavailableFields=issues))
+            if len(n['path'])>128:
+                failures.append(dict(path=n['path'],stage='depth-limit',reason='Native tree depth exceeds 128'))
+                break
+        truncated=bool(failures) or len(rows)<len(self.node_order)
+        if truncated:
+            parent=rows[-1]['objectId'] if failures else state['nodes'][self.node_order[cap]]['parentId']
+            while parent is not None:
+                rows[indices[parent]]['childrenRead']=False
+                parent=state['nodes'][parent]['parentId']
+        complete=not truncated and not any(n['unavailableFields'] for n in rows)
+        versions={};version_failures=[]
+        if complete:
+            for aid in state['applications']:
+                try:versions[aid]=organization_view(state,args['projectId'],aid)['version']
+                except Rejection as error:
+                    version_failures.append(dict(applicationId=aid,path=state['nodes'][aid]['path'],stage='organization-version-read',reason=text_type(error)))
+        result=dict(projectId=args['projectId'],projectPath=state['projectPath'],diskHash=disk,nodes=rows,
+            identityLimitations='Native identities and page indices belong to this captured inventory.',
+            scope=dict(description='Whole native project tree on the current handle',maxNodes=cap,capturedNodes=len(rows),
+                       treeComplete=not truncated,coverageComplete=complete,truncated=truncated,enumerationFailures=failures),
+            organizationVersions=versions,organizationScheme=ORGANIZATION_SCHEME)
+        if version_failures:result['organizationFailures']=version_failures
+        return result
+
+    def create_folder(self,aid,name):
+        self.objects[aid].create_folder(name)
+
+    def move_object(self,oid,parent_id):
+        self.objects[oid].move(self.objects[parent_id],-1)
 
     def save_current(self):
         if self.project is None:raise Conflict('Save requires the already owned project')
@@ -588,10 +638,10 @@ def method_parent_declaration(declaration):
 
 METHOD='f8a58466-d7f6-439f-bbb8-d4600e41d099'
 
-def method_parent(state,oid,aid):
-    obj=object_data(state,oid,aid,read_children=True)
-    if obj['objectType']!='function_block' or not method_parent_declaration(obj['declaration']) or obj['path'][:-1]!=state['nodes'][aid]['path']:
-        raise Rejection('Method requires a plain Application-root ST FUNCTION_BLOCK')
+def method_parent(state,oid,aid,allow_folder=False):
+    obj=object_data(state,oid,aid,read_children=True,allow_folder=allow_folder)
+    if obj['objectType']!='function_block' or not method_parent_declaration(obj['declaration']):
+        raise Rejection('Method requires a plain ST FUNCTION_BLOCK')
     return obj
 
 def method_data(state,oid,aid,explicit=True):
@@ -600,7 +650,7 @@ def method_data(state,oid,aid,explicit=True):
         or not isinstance(row['declaration'],string_types) or not isinstance(row['implementation'],string_types)
         or any(n['parentId']==oid for n in state['nodes'].values())):
         raise Rejection('Expected a native leaf ST Method')
-    parent=method_parent(state,row['parentId'],aid)
+    parent=method_parent(state,row['parentId'],aid,allow_folder=explicit)
     header=method_header(row['declaration'],explicit)
     siblings=[n for n in state['nodes'].values() if n['parentId']==row['parentId'] and n['path'][-1].lower()==row['path'][-1].lower()]
     if (not header or header['name'].lower()!=row['path'][-1].lower() or row['path'][:-1]!=parent['path'] or len(siblings)!=1):
@@ -627,7 +677,7 @@ ACCESSOR='792f2eb6-721e-4e64-ba20-bc98351056db'
 def property_tree(state,pid,aid,factory=False):
     nodes=state['nodes'];p=nodes.get(pid)
     if not p or not isinstance(p['declaration'],string_types):raise Rejection('Property declaration missing')
-    parent=method_parent(state,p['parentId'],aid)
+    parent=method_parent(state,p['parentId'],aid,allow_folder=not factory)
     h=property_header(p['declaration'],not factory)
     if (p['nativeTypeId']!=PROPERTY or p['applicationId']!=aid or p['implementation'] is not None or p['embeddedObjectTypes']!=[]
         or not h or p['path'][:-1]!=parent['path'] or h['name'].lower()!=p['path'][-1].lower()
@@ -667,14 +717,110 @@ def readable_object(state,oid,aid):
     row=state['nodes'].get(oid)
     if row is not None and row['nativeTypeId'] in (PROPERTY,ACCESSOR):return property_data(state,oid,aid)
     if row is not None and row['nativeTypeId']==METHOD:return method_data(state,oid,aid)
-    return object_data(state,oid,aid,read_children=True)
+    return object_data(state,oid,aid,read_children=True,allow_folder=True)
+
+def movable_pou(state,oid,aid):
+    obj=object_data(state,oid,aid,read_children=True,allow_folder=True)
+    if not obj['hasImplementation']:raise Rejection('Expected a native ST POU')
+    header,source=pou_header(obj['declaration'])
+    if header.group(1).lower()=='function' and not re.match(r'\s*:\s*([^\r\n]+)',source[header.end():]):raise Rejection('Native FUNCTION return type missing')
+    for child in state['nodes'].values():
+        if child['parentId']!=oid:continue
+        if child['nativeTypeId']==METHOD:method_data(state,child['objectId'],aid)
+        elif child['nativeTypeId']==PROPERTY:property_tree(state,child['objectId'],aid)
+        else:raise Rejection('Unsupported child of the POU')
+    return obj
+
+def implementation_target(state,oid,aid):
+    node=state['nodes'].get(oid)
+    if node is None or node['parentId']==aid:return object_data(state,oid,aid)
+    return movable_pou(state,oid,aid)
+
+ORGANIZATION_SCHEME='application-organization-v1'
+
+def organization_view(state,project_id,aid):
+    nodes=state['nodes'];children={};rows=[]
+    for oid,n in nodes.items():children.setdefault(n['parentId'],[]).append(oid)
+    def visit(oid,pid):
+        n=nodes[oid];d=n['declaration'];i=n['implementation'];kind=n['nativeTypeId'];folder=n.get('isFolder') is True
+        if folder!=(kind==FOLDER) or n['applicationId']!=aid or pid is not None and n['path'][:-1]!=nodes[pid]['path']:
+            raise Rejection('Incomplete native folder, Application or parent path')
+        rows.append(dict(objectId=oid,parentId=pid,name=n['path'][-1],path=n['path'],nativeTypeId=kind,isFolder=folder,
+            sourceHash=digest([normalize_source(d or ''),normalize_source(i or '')]) if d is not None or i is not None else None))
+        if oid==aid or folder or kind in (METHOD,PROPERTY,ACCESSOR) or kind==POU and d is not None and i is not None:
+            for child in children.get(oid,[]):visit(child,oid)
+    visit(aid,None);rows.sort(key=lambda n:n['objectId'])
+    return dict(scheme=ORGANIZATION_SCHEME,projectId=project_id,applicationId=aid,nodes=rows,version=digest([ORGANIZATION_SCHEME,project_id,aid,rows]))
+
+def organization_target(state,args,moving):
+    nodes=state['nodes'];aid=args['applicationId'];target=args['targetParentId'] if moving else args['parentId']
+    if moving:
+        obj=movable_pou(state,args['objectId'],aid);source=nodes[args['objectId']];name=obj['path'][-1]
+        if source['parentId']!=args['sourceParentId'] or aid not in (source['parentId'],target) and source['parentId']!=target:
+            raise Rejection('Only root-folder moves with the current source parent are supported')
+    else:
+        name=args['name']
+        if target!=aid or not re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,62}\Z',name):raise Rejection('Expected Application root and IEC folder name')
+    parent=nodes.get(target)
+    if not parent or target!=aid and (parent['parentId']!=aid or parent['applicationId']!=aid or
+            parent['nativeTypeId']!=FOLDER or parent.get('isFolder') is not True or parent['path'][:-1]!=nodes[aid]['path']):
+        raise Rejection('Expected Application or its direct native folder')
+    if any(n['parentId']==target and n['objectId']!=args.get('objectId') and n['path'][-1].lower()==name.lower() for n in nodes.values()):
+        raise Rejection('Target sibling name collision')
+    return parent
+
+def organization_after(before,after,args,moving,parent):
+    nodes=before['nodes'];expected=copy.deepcopy(before)
+    if moving:
+        oid=args['objectId'];old=nodes[oid]['path'];new=parent['path']+[old[-1]]
+        for key in organization_subtree(nodes,oid):
+            n=expected['nodes'][key]
+            if n['path'][:len(old)]!=old:raise ValueError('Subtree path differs from its native parent chain')
+            n['path']=new+n['path'][len(old):]
+        expected['nodes'][oid]['parentId']=parent['objectId']
+    else:
+        added=set(after['nodes'])-set(nodes)
+        if len(added)!=1:raise ValueError('Folder factory must add exactly one identity')
+        oid=added.pop()
+        expected['nodes'][oid]=dict(objectId=oid,parentId=parent['objectId'],applicationId=args['applicationId'],
+            path=parent['path']+[args['name']],nativeTypeId=FOLDER,isFolder=True,declaration=None,implementation=None,embeddedObjectTypes=[])
+    if after!=expected:raise ValueError('Native organization changed other project state')
+    return oid,expected
+
+def organization_subtree(nodes,oid):
+    children={}
+    for key,n in nodes.items():children.setdefault(n['parentId'],[]).append(key)
+    pending=[oid]
+    while pending:
+        key=pending.pop()
+        yield key
+        pending.extend(children.get(key,[]))
+
+def organization_result(state,args,oid,moving,changed,prior):
+    aid=args['applicationId'];current=organization_view(state,args['projectId'],aid)
+    if moving:
+        obj=movable_pou(state,oid,aid)
+        header,source=pou_header(obj['declaration'])
+        obj.update(parentId=state['nodes'][oid]['parentId'],pouType=header.group(1).lower(),pouTypeSource='native-pou-type-id-and-declaration-header')
+        if obj['pouType']=='function':obj['returnType']=re.match(r'\s*:\s*([^\r\n]+)',source[header.end():]).group(1).strip()
+        action=dict(action='move',objectId=oid,sourceParentId=args['sourceParentId'],targetParentId=args['targetParentId'],status='returned')
+    else:
+        obj=next(n for n in current['nodes'] if n['objectId']==oid)
+        action=dict(action='create_folder',parentId=aid,name=args['name'],status='returned')
+    return dict(projectId=args['projectId'],object=obj,changed=changed,noOp=not changed,actions=[action] if changed else [],structureVersion=current['version'],
+        structuralEvidence=dict(scheme=ORGANIZATION_SCHEME,beforeVersion=prior['version'],afterVersion=current['version'],verified=True,
+            sourceAndChildrenPreserved=True,readableTasksPreserved=True,beforeNodeCount=len(prior['nodes']),afterNodeCount=len(current['nodes'])))
 
 def normalize_source(value):
     return value.replace('\r\n','\n').replace('\r','\n')
 
-def object_data(state,oid,aid,read_children=False):
+def object_data(state,oid,aid,read_children=False,allow_folder=False):
     row=state['nodes'].get(oid)
-    if row is None or row['applicationId']!=aid or row['parentId']!=aid:raise Rejection('Only exact Application-root objects supported')
+    if row is None or row['applicationId']!=aid or aid not in state['applications']:raise Rejection('Object is outside the selected Application')
+    parent=state['nodes'].get(row['parentId'])
+    if parent is None or row['path'][:-1]!=parent['path']:raise Rejection('Object parent path differs')
+    if row['parentId']!=aid and not (allow_folder and row['nativeTypeId']==POU and parent['nativeTypeId']==FOLDER and parent.get('isFolder') is True and parent['applicationId']==aid and parent['parentId']==aid and parent['path'][:-1]==state['nodes'][aid]['path']):
+        raise Rejection('Object parent is outside the supported scope')
     if row['nativeTypeId'] in (STRUCT,'ffbfa93a-b94d-45fc-a329-229860183b1d') and isinstance(row['declaration'],string_types) and row['implementation'] is None and row['embeddedObjectTypes']==[] and not any(x['parentId']==oid for x in state['nodes'].values()):
         if aid not in state['applications'] or not row['path'] or not row['path'][-1] or row['path'][:-1]!=state['nodes'][aid]['path']:
             raise Rejection('Declaration path differs from its Application')
@@ -684,7 +830,7 @@ def object_data(state,oid,aid,read_children=False):
             if kind is None:raise Rejection('Unsupported native DUT declaration')
         return dict(objectId=oid,applicationId=aid,path=row['path'],nativeTypeId=row['nativeTypeId'],embeddedObjectTypes=[],language='ST',objectType=kind,hasImplementation=False,declaration=row['declaration'],implementation='',contentHash=digest([row['declaration'].replace('\r\n','\n').replace('\r','\n'),'']))
     if row['nativeTypeId']!=POU or not supported_st_parts(row['embeddedObjectTypes']) or row['declaration'] is None or row['implementation'] is None:raise Rejection('Native ST POU evidence missing')
-    if any(x['parentId']==oid for x in state['nodes'].values()) and not (read_children and method_parent_declaration(row['declaration']) and row['path'][:-1]==state['nodes'][aid]['path']):raise Rejection('POU with child objects not supported')
+    if any(x['parentId']==oid for x in state['nodes'].values()) and not (read_children and method_parent_declaration(row['declaration'])):raise Rejection('POU with child objects not supported')
     m,_=pou_header(row['declaration'])
     if not m or m.group(2).lower()!=row['path'][-1].lower():raise Rejection('Ordinary same-name POU header required')
     d=row['declaration'];i=row['implementation']
@@ -800,6 +946,7 @@ def checked_diagnostics(value,aid):
 class ResidentSession(object):
     def __init__(self,adapter,disk_hash,publish,admission=lambda:None,authorize_save=None):
         self.adapter=adapter;self.disk_hash=disk_hash;self.publish=publish;self.admission=admission;self.poison=None;self.secondary=[];self.previous_disk=None;self.edits=0;self.authorize_save=authorize_save
+        self.structure_state=None;self.structures={}
     def handle(self,request):
         if self.poison is not None:raise Conflict('Resident session frozen; no further dispatch')
         dispatched=False;save_attempts=0;before=None;phase='admission'
@@ -808,7 +955,8 @@ class ResidentSession(object):
             creating=command in ('create_pou','create_declaration','create_method','create_property')
             method_edit=command=='change' and args.get('objectType')=='method'
             accessor_edit=command=='change' and args.get('objectType') in ('property_get','property_set')
-            if command not in ('inspect','list','read','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
+            organizing=command in ('create_folder','move_object');moving=command=='move_object'
+            if not organizing and command not in ('inspect','list','read','structure','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -821,6 +969,27 @@ class ResidentSession(object):
             if aid not in before['applications']:raise Rejection('Select an actual unique Application')
             version=digest(dict(dependencies=deps,diskHash=disk))
             data=dict(applications=apps,applicationId=aid,projectPath=before['projectPath'],projectHandle=before['projectHandle'],snapshot=digest(deps),residentVersion=version,diskHash=disk,sessionMode='resident',saved=False,reopened=False,closed=False,saveCalls=0,compileCalls=0,closeCalls=0,exitCalls=0,memoryModified=False,memoryEditsInSession=self.edits,externalDiskChange=self.previous_disk is not None and disk!=self.previous_disk,coverage='Application subtrees, source, tasks and direct library evidence; not complete device/I/O configuration')
+            if command=='structure':
+                image=digest([before,disk])
+                if image!=self.structure_state:self.structures.clear();self.structure_state=image
+                prior=args.get('expectedVersion');offset=args['offset'];limit=args['limit']
+                if prior is not None:
+                    if prior not in self.structures:raise Rejection('Previous structure page version is unavailable')
+                    inventory,source_id=self.structures[prior]
+                    if inventory['scope']['maxNodes']!=args['maxNodes']:raise Rejection('Structure inventory limit changed')
+                    origin='recorded-inventory'
+                else:
+                    if offset:raise Rejection('Expected original structure page version')
+                    inventory=self.adapter.structure(before,args,disk);source_id=request['operationId'];origin='ide'
+                    prior=digest(dict(tool='project_structure',inventory=inventory));self.structures[prior]=(inventory,source_id)
+                rows=inventory['nodes']
+                if offset>len(rows):raise Rejection('Page exceeds original inventory')
+                self.publish('structure.json',dict(inventory=inventory,inventoryOperationId=source_id))
+                page=rows[offset:offset+limit];end=offset+len(page);more=end<len(rows);scope=inventory['scope']
+                data.update(inventory)
+                data.update(nodes=page,version=prior,readOrigin=dict(kind=origin,inventoryOperationId=source_id),
+                    page=dict(offset=offset,limit=limit,returned=len(page),retained=len(rows),nextOffset=end if more else None,
+                              hasMore=more,truncated=scope['truncated'],total=len(rows) if scope['treeComplete'] else None))
             if command=='list':
                 rows=[];excluded=[]
                 for oid in sorted(before['nodes']):
@@ -834,11 +1003,20 @@ class ResidentSession(object):
                 selected=rows[offset:offset+limit]
                 data.update(objects=[dict((k,v) for k,v in r.items() if k not in ('declaration','implementation')) for r in selected],total=len(rows),complete=True,nextOffset=offset+len(selected) if offset+len(selected)<len(rows) else None,excluded=excluded)
             if command in ('read','change','add_struct_field','set_initializer'):
-                reader=property_data if accessor_edit else method_data if method_edit else readable_object if command=='read' else object_data
+                reader=property_data if accessor_edit else method_data if method_edit else readable_object if command=='read' else implementation_target if command=='change' else object_data
                 obj=reader(before,args['objectId'],aid);data.update(obj)
-            if command in ('change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'):
+            if organizing or command in ('change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'):
                 insertion=None;planned=None
-                if command in ('create_method','create_property'):
+                if organizing:
+                    prior_structure=organization_view(before,args['projectId'],aid)
+                    if args['expectedStructureVersion']!=prior_structure['version'] or args['expectedDiskHash']!=disk:raise Rejection('Structure or disk version differs')
+                    parent=organization_target(before,args,moving)
+                    self.adapter.method_file_writable()
+                    self.adapter.method_permission(parent['objectId'],creating=True)
+                    if moving:
+                        self.adapter.method_permission(args['sourceParentId'],creating=True)
+                        for key in organization_subtree(before['nodes'],args['objectId']):self.adapter.method_permission(key)
+                elif command in ('create_method','create_property'):
                     parent=method_parent(before,args['parentId'],aid)
                     if (args['expectedParentHash']!=parent['contentHash'] or args['expectedSnapshot']!=digest(deps) or args['expectedDiskHash']!=disk
                         or command=='create_method' and not method_matches(args['name'],args['declaration'],args['returnType'],args['access'])):
@@ -950,18 +1128,20 @@ class ResidentSession(object):
                     if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
                         raise Rejection('Native initializer result differs from the authorized declaration')
                 elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
-                if args.get('expectedResidentVersion')!=version or (not creating and args.get('expectedHash')!=obj['contentHash']):raise Rejection('Current memory or disk differs; reread before deciding')
+                if args.get('expectedResidentVersion')!=version or (not creating and not organizing and args.get('expectedHash')!=obj['contentHash']):raise Rejection('Current memory or disk differs; reread before deciding')
                 self.publish('checkpoint.json',dict(request=request,state=before,diskHash=disk,residentVersion=version))
                 again=self.adapter.snapshot()
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
-                if dependencies(again)!=deps or ((creating or method_edit or accessor_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
-                if (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
+                folder_edit=command=='change' and args.get('objectType') is None and before['nodes'][args['objectId']]['parentId']!=aid
+                if dependencies(again)!=deps or ((organizing or creating or method_edit or accessor_edit or folder_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
+                if (moving and args['sourceParentId']==args['targetParentId']) or (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
+                    if moving:data.update(organization_result(again,args,args['objectId'],True,False,prior_structure))
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action=args['action'] if command=='set_initializer' else {'add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
+                    action=args['action'] if command=='set_initializer' else {'create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     elif command=='change':expected['nodes'][args['objectId']].update(implementation=args['implementation'],declaration=args['declaration'])
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
@@ -971,7 +1151,10 @@ class ResidentSession(object):
                     if self.disk_hash()!=disk:raise Conflict('Disk changed at final dispatch gate')
                     dispatched=True;phase=action
                     is_pou=command=='create_pou';is_method=command=='create_method'
-                    if command=='create_property':
+                    if organizing:
+                        if moving:self.adapter.move_object(args['objectId'],parent['objectId'])
+                        else:self.adapter.create_folder(aid,args['name'])
+                    elif command=='create_property':
                         oid=self.adapter.create_property(args['parentId'],args)
                         factory=self.adapter.snapshot();self.publish('factory.json',dict(objectId=oid,state=factory))
                         structure=property_tree(factory,oid,aid,factory=True)
@@ -1041,10 +1224,13 @@ class ResidentSession(object):
                         else:self.adapter.replace_implementation(oid,args['implementation'])
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
+                    if organizing:
+                        oid,expected_state=organization_after(before,after,args,moving,parent)
+                        expected=dependencies(expected_state)
                     if creating:
                         baseline['nodes'][oid]=expected['nodes'][oid]
                         if after!=baseline:raise ValueError('POU source or other project state changed')
-                    if method_edit or accessor_edit:
+                    if method_edit or accessor_edit or folder_edit:
                         expected_state=dict(before,nodes=dict(before['nodes']))
                         expected_state['nodes'][oid]=expected['nodes'][oid]
                         if after!=expected_state:raise ValueError('Method edit changed other project state')
@@ -1075,8 +1261,9 @@ class ResidentSession(object):
                     receipt=dict(scheme=request['savePolicy'],requestHash=digest(request),callHash=digest(call),returnedHash=digest(returned),firstReadHash=digest(first),secondReadHash=digest(second),beforeDiskHash=disk,afterDiskHash=second['diskHash'],projectHandle=after['projectHandle'],projectPath=after['projectPath'],snapshot=digest(actual),scope='all current unsaved project contents',reopened=False)
                     self.publish('save-receipt.json',receipt)
                     disk=second['diskHash'];self.edits+=1
-                    reader=property_data if accessor_edit or command=='create_property' else method_data if method_edit or command=='create_method' else object_data
-                    data.update(reader(second['state'],oid,aid),snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
+                    reader=property_data if accessor_edit or command=='create_property' else method_data if method_edit or command=='create_method' else implementation_target if command=='change' else object_data
+                    result_object=organization_result(second['state'],args,oid,moving,True,prior_structure) if organizing else reader(second['state'],oid,aid)
+                    data.update(result_object,snapshot=digest(actual),residentVersion=resident_version(actual,disk),diskHash=disk,memoryModified=True,memoryEditsInSession=self.edits,persistedToProject=True,persistedToWorkingCopy=False,saved=True,saveCalls=1,saveReceipt=receipt,checkpoint=request['directory']+'/checkpoint.json')
                     if creating:
                         data.update(created=True,parentId=args['parentId'],name=args['name'],beforeSnapshot=args['expectedSnapshot'])
                         if command=='create_property':

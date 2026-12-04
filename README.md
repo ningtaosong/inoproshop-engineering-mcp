@@ -4,7 +4,7 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.55.0 候选版，共 38 项工具。常驻工程可在 Application 根普通 ST 功能块下创建直接 PUBLIC DINT 属性。默认创建只读 Get，显式 `read-write` 创建可分别读取、编辑的原生 Get 和 Set。实际修改经读回后在原路径自动保存一次，工程保持打开。[可写属性与任务调用验收](docs/resident-property-set-0550.md) · [只读属性与已保存版本重开条件](docs/resident-property-get-0541.md) · [PUBLIC 方法](docs/resident-method-0530.md)
+main 当前为 0.56.0 候选版，共 38 项工具。常驻工程可分页查看原生树，在选定 Application 根创建文件夹，并在根与直接文件夹之间移动普通 ST 程序、函数和功能块。移入后可按原 GUID 读改已有 POU 的实现、Method 和属性访问器源码。每次实际修改经读回后自动保存原路径，工程保持打开。[对象组织范围与验收](docs/resident-object-organize-0560.md) · [可写属性与任务调用验收](docs/resident-property-set-0550.md) · [只读属性与已保存版本重开条件](docs/resident-property-get-0541.md) · [PUBLIC 方法](docs/resident-method-0530.md)
 
 在常驻工程的 Application 根下，`declaration_create` 可创建全局变量表、普通结构体、普通枚举和一维定长 DINT 数组；`pou_create` 可创建 ST 程序、功能块和函数。每次创建自动保存到原路径，工程保持打开。[声明创建范围及验收](docs/resident-declaration-create-0520.md) · [ST POU 创建](docs/resident-pou-create-0510.md)
 
@@ -25,7 +25,7 @@ main 当前为 0.55.0 候选版，共 38 项工具。常驻工程可在 Applicat
 | 管理工程 | 打开指定的 `.project`，或在新路径创建最小 AM610 工程。可在 Application 根节点创建文件夹，在根节点与其直接子文件夹之间移动 ST 程序、函数和功能块。默认编辑原路径，可查看编译诊断和保存结果，按要求才比较工程。 |
 | 阅读和编写 ST | 读取声明和实现，按名称或文本搜索。可创建根级 ST 程序、函数、功能块、全局变量表（GVL）和限定类型声明。 |
 | 查看和编辑变量 | 查声明、源码初值及限定的 ST 静态用法。可编辑普通 BOOL、DINT、TIME 变量及受支持的结构体初始化成员。 |
-| 编写方法和属性 | 在 Application 根普通 ST 功能块下创建直接 PUBLIC 方法（无返回值或 DINT）及 PUBLIC DINT 属性。常驻模式默认创建只读 Get；显式指定可读写时创建 Get 和 Set，两侧源码均可分别读取和编辑。批处理保留同一限定范围。 |
+| 编写方法和属性 | 在 Application 根普通 ST 功能块下创建直接 PUBLIC 方法（无返回值或 DINT）及 PUBLIC DINT 属性。默认创建只读 Get，显式可读写时创建 Get 和 Set。功能块移入 Application 直接文件夹后，常驻模式仍可按原 GUID 读改既有 Method、Get 和 Set。 |
 | 管理库引用 | 查看已安装库和工程引用，添加指定版本的直接引用，设置或按限定条件清除普通占位符的应用级覆盖。 |
 | 配置任务 | 读回任务配置和 PROGRAM 调用，修改已有周期任务的周期和优先级，或新建周期任务。可替换指定位置的 PROGRAM 调用，也可在末尾追加调用。 |
 | 检查设备与 I/O | 只读查看设备描述、工程内可读的设备参数和连接器。已有 I/O 映射查询限于已验 AM610 的 `HIGH_SPEED_IO` 连接器 2。 |
@@ -212,7 +212,7 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 | 源码与对象 | `declaration_create` | 创建根级全局变量表、结构体、普通枚举或限定的一维定长 DINT 数组类型。 |
 | 源码与对象 | `method_create` | 在普通 ST 功能块中创建 PUBLIC 方法，可无返回值或返回 DINT。 |
 | 源码与对象 | `property_create` | 在普通 ST 功能块中创建 PUBLIC DINT 属性，可选只读 Get 或读写 Get/Set。 |
-| 源码与对象 | `code_apply_change` | 按已读版本修改指定对象的源码，驻留模式仅支持根级普通 ST 程序、函数或功能块的实现区。 |
+| 源码与对象 | `code_apply_change` | 按已读版本修改源码。常驻模式支持 Application 根或直接文件夹中受支持的普通 ST POU 实现区，以及既有 Method、Get 和 Set 的限定源码编辑。 |
 | 变量 | `variable_inspect` | 从源码定位变量声明、类型、显式初值及具名聚合初始化的直接成员。 |
 | 变量 | `variable_usages` | 查询指定声明在普通 ST 程序简单赋值中的静态用法，结果限于已检查且受支持的源码。 |
 | 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式可为根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。main 的 0.47.0 支持普通变量新增、初值替换和补写，范围含根级无子对象普通 ST 功能块已有的唯一普通输入、输出区。 |

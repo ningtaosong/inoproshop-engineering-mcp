@@ -118,7 +118,7 @@ async function checkSavedStep(op:Operation,req:any,result:any,check:any,ipc:stri
   if(op.response?.data?.[key]!==data[key])throw Error('Published operation differs from the native result: '+key);
  }
  const before=await get('before'),deps=residentDependencies(before.state),version=residentHash({dependencies:deps,diskHash:req.diskHash});
- if(edit&&!residentPropertyTree(before.state,req.args.parentId,req.args.applicationId).readOnly)throw Error('Saved-file reopen requires a read-only Property');
+ if(edit&&(before.state.nodes[req.args.fbId]?.parentId!==req.args.applicationId||!residentPropertyTree(before.state,req.args.parentId,req.args.applicationId).readOnly))throw Error('Saved-file reopen requires a read-only Property on an Application-root FB');
  await checkBoundDispatch(op,req,result,check,ipc,root,anchor,read,command,create?{...op.args,expectedResidentVersion:version}:op.args);
  if(before.diskHash!==req.diskHash||pathKey(before.state.projectPath)!==pathKey(req.projectPath)||progress.state&&!equal(progress.state,before.state))
   throw Error('Previous final state differs from the next request snapshot');
