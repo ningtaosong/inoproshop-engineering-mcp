@@ -1,5 +1,7 @@
 # MCP 当前范围与剩余主线
 
+0.57.0 候选已在两份独立工程验证 `task_inspect` 和 `task_config_update`。写入限选定 Application 中已有 Cyclic 任务的周期和优先级。直接 MCP 验证两字段修改、保留优先级和同值零保存，DSH 验证仅修改优先级并保留原周期。两端均已正常退出。任务新建、追加调用和替换调用留在后续常驻迁移中。[范围与验收结果](resident-task-config-0570.md)
+
 已发布 **v0.43.5 Windows 限定离线版，38 项工具**。常驻会话支持显式打开、必要的列举与读取、根普通 ST POU 实现区修改，以及[根普通 STRUCT 限定字段新增](resident-struct-field-add.md)。实际修改经读回后自动保存原路径并保持打开；按明确请求编译当前内存。其余工程工具沿用各自 batch 范围。桌面客户端的实际覆盖范围见[双桌面验收](desktop-release-acceptance-0435.md)。0.43.0 固定构建和 DSH 连接的原始归属见[当时的收尾说明](0430-merge-closeout.md)。
 
 自 0.46.0 候选版起，已支持在常驻工程中新增带初值的普通 BOOL、DINT、TIME 变量，也支持修改、补写已有变量的显式初值。[普通变量新增](resident-variable-add-0460.md#真实工程结果) · [已有初值修改](resident-initializer-0440.md#整合候选的真实验收) · [缺少初值补写](resident-add-initializer-0450.md#真实工程结果)
