@@ -186,11 +186,11 @@ export async function assessPending(store:Store,context:PendingContext={}) {
 async function assessPendingRecords(store:Store,context:PendingContext,originals:Map<string,Buffer>) {
  await maintenanceGuard();
  const registry=await store.registry(),operations=await store.operations({phase:'capture',originals}),isolation=await isolationState(store);
- const readOperations:ReadPendingOperations=(launchId,priorSession)=>{
+ const readOperations:ReadPendingOperations=(launchId,priorSession,includeNonresident)=>{
   // A closed-session proof also needs its anchor and members that claim a different launch.
   const needed=(o:Operation)=>o.bridge?.launchId===launchId || (priorSession!==undefined && (
    o.operationId===priorSession.lastStateOperationId ||
-   (o.resident && o.project?.projectId===priorSession.projectId && o.project.sessionId===priorSession.sessionId)));
+   ((o.resident||includeNonresident) && o.project?.projectId===priorSession.projectId && o.project.sessionId===priorSession.sessionId)));
   const outsideScope=launchId===undefined?undefined:new Set(operations.filter(o=>!needed(o)).map(o=>o.operationId));
   return store.operations({phase:'compare',originals,outsideScope});
  };

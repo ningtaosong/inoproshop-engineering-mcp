@@ -121,19 +121,20 @@ async function followNormalReopens(store:Store,first:Operation,initial:Session,c
   }
   if(matches.length!==1)fail('unique normal reopen successor missing');
   const {candidate,pre}=matches[0],dir=store.file('ipc/'+candidate.operationId);
-  const readOnlyExit=pre.basis==='exited-read-only-session'&&pre.exit===null;
-  const priorEnd=Date.parse(readOnlyExit?pre.lastRequestFinishedAt:pre.exit?.at);
+  const missingExitBasis=pre.exit===null&&(pre.basis==='exited-saved-file-session'?'exited-saved-file-session':pre.basis==='exited-read-only-session');
+  const priorEnd=Date.parse(missingExitBasis?pre.lastRequestFinishedAt:pre.exit?.at);
   const [req,result,check,ledger]=await Promise.all(['request.json','result.json','service-verification.json',store.file('operations/'+candidate.operationId+'.json')].map(n=>read(path.isAbsolute(n)?n:path.join(dir,n))));
   const anchor=operations.find(o=>o.operationId===pre.anchorOperationId),next=result?.data?.session??candidate.response?.data?.session;
   if(!anchor?.project||anchor.project.sessionId!==session.sessionId||pre.operationId!==candidate.operationId||pre.requestId!==candidate.requestId||pre.newSessionId!==candidate.project?.sessionId||pre.priorLaunchId!==prior.bridge?.launchId||
    req?.sequence!==1||req.command!=='inspect'||req.launchId!==candidate.bridge?.launchId||req.launchId===pre.priorLaunchId||req.operationId!==candidate.operationId||req.requestId!==candidate.requestId||req.requestFingerprint!==candidate.fingerprint||candidate.fingerprint!==digest(canonical({tool:candidate.tool,args:candidate.args}))||
    !eq({...req.args,residentLeases:undefined},{...candidate.args,residentLeases:undefined})||!explicitEarlyOpen(candidate.tool,candidate.args,{projectPath:session.workingPath,requestId:prior.requestId} as EarlyOpenProof)||
+   (missingExitBasis==='exited-saved-file-session'&&!eq(req.fileGuard,{mode:'direct',expectedDiskHash:pre.diskHash,expectedFileIdentity:pre.fileIdentity}))||
    req.diskHash!==pre.diskHash||req.fileIdentity!==pre.fileIdentity||pathKey(req.projectPath??'')!==pathKey(session.workingPath)||
    ledger?.schemaVersion!==1||ledger.checksum!==digest(canonical(candidate))||!eq(ledger.value,candidate)||!replySchema.safeParse(candidate.response).success||candidate.response?.status!=='succeeded'||candidate.response.operationId!==candidate.operationId||candidate.response.requestId!==candidate.requestId||result?.status!=='succeeded'||!eq(result.data?.residentEvidence,candidate.response?.data?.residentEvidence)||
    check?.passed!==true||!validProcessIdentity(check.processIdentity,candidate.bridge?.pid??-1)||check.launchId!==req.launchId||check.sequence!==1||check.requestHash!==residentHash(req)||check.resultHash!==residentHash(result)||check.diskHash!==req.diskHash||
    next?.projectId!==session.projectId||next?.sessionId!==pre.newSessionId||next?.diskHash!==req.diskHash||next?.applicationId!==result.data.applicationId||next?.lastStateOperationId!==candidate.operationId||next?.sessionMode!=='resident'||next?.storageMode!=='direct'||[next?.sourcePath,next?.workingPath,next?.directPath].some(p=>typeof p!=='string'||pathKey(p)!==pathKey(session.workingPath))||!Number.isFinite(priorEnd)||!Number.isFinite(Date.parse(candidate.startedAt))||Date.parse(candidate.startedAt)<priorEnd)fail('fresh open linkage differs');
   const old={...anchor!.project,lastStateOperationId:anchor!.operationId,diskHash:pre.diskHash,residentVersion:anchor!.response?.data?.residentVersion} as Session;
-  const proven=await verifyHistoricalClosedResident(store,old,candidate.operationId,{fileIdentity:req.fileIdentity,diskHash:req.diskHash,priorLaunchId:pre.priorLaunchId},probe,read,readOnlyExit,readOperations);
+  const proven=await verifyHistoricalClosedResident(store,old,candidate.operationId,{fileIdentity:req.fileIdentity,diskHash:req.diskHash,priorLaunchId:pre.priorLaunchId},probe,read,missingExitBasis,readOperations);
   const {operationId,requestId,newSessionId,...recorded}=pre;
   if(!sameClosedResidentProof(recorded,proven))fail('fresh open precheck no longer matches original proof');
   await read(path.join(dir,'completed.json'));await read(path.join(dir,'before.json'));

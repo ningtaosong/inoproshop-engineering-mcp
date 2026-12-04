@@ -1,7 +1,16 @@
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
+import {DomainError} from './contracts.js';
 import {digest,pathKey,readJson,type Store,type Session} from './storage.js';
 import {residentHash} from './resident.js';
+
+export async function guardSavedFileReopen(file:string){
+ const name=path.basename(file).toLowerCase(),entries=await fs.readdir(path.dirname(file));
+ const occupied=['.~u','.lock','.lck','.~lock'].map(suffix=>name+suffix);
+ if(entries.some(entry=>occupied.includes(entry.toLowerCase())))throw new DomainError('conflict','PROJECT_BUSY','工程占用标记仍在；请通过 IDE 核对原工程');
+ if(entries.some(entry=>{const n=entry.toLowerCase();return n===name+'.autosave'||n.startsWith(name+'-')&&n.endsWith('.opt');}))
+  throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','存在工程恢复文件；需要先核实要打开的保存版本');
+}
 
 // A consistent file observation, not proof of who saved it or of full memory/disk equivalence.
 export async function residentDisk(file:string) {

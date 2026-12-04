@@ -221,12 +221,12 @@ export class EngineeringService {
       // No request, lease or receipt is created. A later explicit project_open
       // must independently repeat this real proof against the then-current bytes.
       const proof=await verifyClosedResident(this.store,s,'status-observation',this.pendingOptions.probe);
-      const exitedReadOnly='basis' in proof;
-      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:exitedReadOnly?proof.basis:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
+      const missingExit='basis' in proof;
+      return {availability:'explicit-open-required',writeFrozen:false,residentObservation:{state:missingExit?proof.basis:'closed-saved-session',channelOwnedByThisService:false,memoryAvailable:false,
         explicitOpenRequired:true,nextAction:'project_open',sessionMode:'resident',projectPath:s.workingPath,
         priorSessionId:proof.priorSessionId,priorLaunchId:proof.priorLaunchId,anchorOperationId:proof.anchorOperationId,
         diskHash:proof.diskHash,fileIdentity:proof.fileIdentity,proofHash:residentHash(proof),
-        semantics:exitedReadOnly?proof.semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
+        semantics:missingExit?proof.semantics:'read-only fresh-open assessment; no live memory connection or permission to write; open must recheck'}};
     } catch(e:any) {
       return {availability:'unresolved',writeFrozen:true,residentObservation:{state:'unconfirmed',channelOwnedByThisService:false,memoryHealthVerified:false,
         error:{code:e.code??'RESIDENT_RECONNECT_UNSUPPORTED',message:e.message??String(e)}}};
@@ -252,7 +252,7 @@ export class EngineeringService {
       // A scoped unresolved state is expressed by writeFrozen and summary;
       // it is neither globally frozen nor available for engineering work.
       const availability=globalFrozen?'global-frozen':isolatedProjects.has(registry.activeProjectId)?'active-project-isolated':!activeBlocked?'available':undefined;
-      return reply('succeeded',globalFrozen?'未决记录的影响范围或进程退出无法确认，暂停工程派发':activeBlocked?'当前工程的未决操作或打开证据不足；暂停该工程派发，原操作保持unknown':observation?.availability==='explicit-open-required'?'登记会话已正常结束；当前没有可用内存连接，需明确 project_open 原保存文件并重新核对；旧 unknown 保持':'会话状态',{session:current?{...current,...(observation?.residentObservation?{residentObservation:observation.residentObservation}:{})}:null,
+      return reply('succeeded',globalFrozen?'未决记录的影响范围或进程退出无法确认，暂停工程派发':activeBlocked?'当前工程的未决操作或打开证据不足；暂停该工程派发，原操作保持unknown':observation?.availability==='explicit-open-required'?'当前没有可用内存连接；需明确 project_open 已核实的保存文件并重新核对；原退出结果及旧 unknown 保持':'会话状态',{session:current?{...current,...(observation?.residentObservation?{residentObservation:observation.residentObservation}:{})}:null,
         pending:pending.map(o=>({operationId:o.operationId,requestId:o.requestId,tool:o.tool,status:o.status==='running'&&(!alive(o.ownerPid)||!!this.persistencePoison)?'unknown':o.status})),
         writeFrozen:globalFrozen||activeBlocked||isolatedProjects.has(registry.activeProjectId),globalFrozen,
         ...(availability?{availability}:{}),
@@ -577,9 +577,9 @@ export class EngineeringService {
       }
     }
   }
-  private async bridge(op:Operation,command:string,session:Session,args:any):Promise<Reply> {
+  private async bridge(op:Operation,command:string,session:Session,args:any,savedReopen?:BridgeRequest['fileGuard']):Promise<Reply> {
     await maintenanceGuard();await assertNotIsolated(this.store,session.projectId,[session.sourcePath,session.workingPath]);
-    if(session.sessionMode==='resident')return this.residentBridge(op,command,session,args);
+    if(session.sessionMode==='resident')return this.residentBridge(op,command,session,args,savedReopen);
     const direct=session.editMode==='direct';
     if(direct)await guardDirect(this.store,session);
     op.bridge={directory:this.store.file('ipc/'+op.operationId)};
@@ -595,7 +595,7 @@ export class EngineeringService {
     await this.validateCallEvidence(op,parsed,session);
     return boundNativeReply(parsed);
   }
-  private async residentBridge(op:Operation,command:string,s:Session,args:any):Promise<Reply> {
+  private async residentBridge(op:Operation,command:string,s:Session,args:any,savedReopen?:BridgeRequest['fileGuard']):Promise<Reply> {
     if(!this.adapter.executeResident)throw new DomainError('unsupported','RESIDENT_ADAPTER_UNAVAILABLE','此适配器没有常驻实现，不回落批处理');
     const owned=this.adapter.residentOwned?.()===true;
     if(command!=='inspect'&&!owned)throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','原常驻会话不属于本服务；不重开或接管');
@@ -608,7 +608,7 @@ export class EngineeringService {
     const binding=['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
-    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
+    const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,...(savedReopen?{fileGuard:savedReopen}:{}),args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
     if(binding&&raw.status==='succeeded'){
       await this.store.acquire(s.sourcePath);await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
       await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -1060,7 +1060,7 @@ export class EngineeringService {
         // Validation/registration occurs in finish only after final file evidence.
         return result;
       }
-      let session:Session|undefined;
+      let session:Session|undefined,savedReopen:BridgeRequest['fileGuard'];
       if(op.tool==='project_activate') {
         session=registry.projects.find(s=>s.projectId===a.projectId);
         if(!session)throw new DomainError('failed','PROJECT_NOT_FOUND','未找到已登记工程');
@@ -1085,6 +1085,7 @@ export class EngineeringService {
       if(session.sessionMode==='resident'&&!this.adapter.residentOwned?.()){
         if(op.tool!=='project_open'||a.sessionMode!=='resident')throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','仅允许明确请求从已核实的保存文件新开常驻会话');
         const proof=await verifyClosedResident(this.store,session,op.operationId,this.pendingOptions.probe);
+        if('basis' in proof&&proof.basis==='exited-saved-file-session')savedReopen={mode:'direct',expectedDiskHash:proof.diskHash,expectedFileIdentity:proof.fileIdentity};
         const directory=this.store.file('ipc/'+op.operationId);await fs.mkdir(directory,{recursive:true});
         const nextSessionId=randomUUID();await fs.writeFile(path.join(directory,'resident-reopen-precheck.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,newSessionId:nextSessionId,...proof},null,2),{flag:'wx'});
         session={...session,sessionId:nextSessionId,buildApplicable:false};
@@ -1111,7 +1112,7 @@ export class EngineeringService {
       const diskHash=digest(await fs.readFile(session.workingPath));
       if(session.sessionMode!=='resident' && session.diskHash && session.diskHash!==diskHash)
         throw new DomainError('conflict','WORKING_COPY_CHANGED','已登记副本在外部发生变化，原活动工程保留；需先核对原副本与证据');
-      return this.bridge(op,'inspect',session,a);
+      return this.bridge(op,'inspect',session,a,savedReopen);
     }
     const s=await this.store.session();
     if(!s || !op.project || s.projectId!==op.project.projectId || s.projectId!==a.projectId)

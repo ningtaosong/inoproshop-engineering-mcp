@@ -9,7 +9,7 @@ import {exclusiveJson,errorDetails} from './exit-journal.js';
 import {probeProcess,sameProcess,type ProcessIdentity,type ProcessProbe} from './lease-process.js';
 import type {BridgeRequest,Config} from './adapter.js';
 import {verifyResidentBuild} from './resident-build.js';
-import {residentDisk} from './resident-saved.js';
+import {residentDisk,guardSavedFileReopen} from './resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization,verifyWrittenState,verifyAutomaticSave} from './resident-save.js';
 import {isMemberInitializerAction,planResidentInitializer,planMemberInitializerEdit,rawDeclarationOffset} from './variable-edit.js';
 import {PROPERTY_NATIVE,ACCESSOR_NATIVE} from './properties.js';
@@ -259,6 +259,11 @@ export class ResidentChannel {
    if(pathKey(request.projectPath)!==pathKey(this.project!))throw new DomainError('conflict','RESIDENT_PROJECT_SWITCH','当前工程仍保留，首版不切换工程');
    await this.live();await onStart(this.identity!.pid,this.launchId!);await fs.mkdir(directory,{recursive:true});
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
+   if(request.fileGuard){
+    if(fileIdentity!==request.fileGuard.expectedFileIdentity||diskHash!==request.fileGuard.expectedDiskHash)
+     throw new DomainError('conflict','PROJECT_FILE_CHANGED','新开请求派发前，工程文件身份或保存版本已变化');
+    await guardSavedFileReopen(request.projectPath);
+   }
    if(fileIdentity!==this.originalFileId)throw new DomainError('conflict','RESIDENT_FILE_REPLACED','原工程文件身份跨请求变化，停止此会话');
    const envelope={...request,directory,launchId:this.launchId,sequence:++this.sequence,diskHash,fileIdentity,
     ...(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(request.command)?{savePolicy:SAVE_POLICY,initialDisk}:{}),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),leases:request.args.residentLeases};

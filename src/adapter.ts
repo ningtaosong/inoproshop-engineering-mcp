@@ -27,7 +27,7 @@ export function configuration(env = process.env): Config {
   };
 }
 export type PromptStage = 'initial-open' | 'reopen';
-export interface BridgeRequest { operationId: string; requestId?:string; requestFingerprint?:string; command: string; projectPath: string; args: any; fileGuard?:{mode:'direct';expectedDiskHash:string}; promptPolicy?:'library-info-open-stages-v2'; promptStages?:PromptStage[]; }
+export interface BridgeRequest { operationId: string; requestId?:string; requestFingerprint?:string; command: string; projectPath: string; args: any; fileGuard?:{mode:'direct';expectedDiskHash:string;expectedFileIdentity?:string}; promptPolicy?:'library-info-open-stages-v2'; promptStages?:PromptStage[]; }
 export interface Adapter {
   execute(request: BridgeRequest, directory: string, onStart: (pid:number,evidence?:ProcessStartEvidence)=>Promise<void>): Promise<Reply>;
   reconcile(directory: string,expected?:ExecutionBinding & {launchId?:string}): Promise<Reply | undefined>;
