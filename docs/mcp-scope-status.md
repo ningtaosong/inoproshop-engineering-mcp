@@ -1,6 +1,6 @@
 # MCP 当前范围与剩余主线
 
-main 的 0.58.0 候选已验证在打开的 AM610 Application 中新建普通 Cyclic 任务，将同一 Application 的一个已有根级原生 ST PROGRAM 绑定为唯一首调用。创建后在原路径保存一次，保持工程打开。两份独立工程共完成 23 项原生操作和两次内存编译。后续任务调用追加和替换分别迁移。[适用条件与两端工程记录](resident-task-create-0580.md)
+main 的 0.58.0 候选已验证在打开的 AM610 Application 中新建普通 Cyclic 任务，将同一 Application 的一个已有根级原生 ST PROGRAM 绑定为唯一首调用。创建后在原路径保存一次，保持工程打开。两份独立工程共完成 23 项原生操作和两次内存编译。DSH 日常 CLI 已验证 0.58.0 固定版，0.57.0 可回退。下一项为常驻 `task_call_append`，随后迁移 `task_call_replace`。[适用条件与两端工程记录](resident-task-create-0580.md)
 
 main 的 0.57.0 候选已在两份独立工程验证 `task_inspect` 和 `task_config_update`。写入限选定 Application 中已有 Cyclic 任务的周期和优先级。直接 MCP 验证两字段修改、保留优先级和同值零保存，DSH 验证仅修改优先级并保留原周期。两端均已正常退出。DSH 日常 CLI 已连接 0.57.0 固定版，0.56.0 可回退。[范围与验收结果](resident-task-config-0570.md)
 
