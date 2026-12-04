@@ -43,6 +43,20 @@ async function fixture(t,{early=false,existingEnv,offset=0}={}){
 }
 async function tree(root){const rows=[];for(const e of await fs.readdir(root,{withFileTypes:true})){const p=path.join(root,e.name);if(e.isDirectory())rows.push(...await tree(p));else rows.push([p,digest(await fs.readFile(p))]);}return rows.sort();}
 
+test('an unsaved append cannot exclude a same-session operation that claims another launch',async t=>{
+ const c=await fixture(t),op=c.op;
+ op.tool='task_call_append';
+ op.fingerprint=digest(canonical({tool:op.tool,args:op.args}));
+ await c.store.saveOp(op);
+ const first=c.rows[0].op,operationId=randomUUID(),requestId=randomUUID(),args={...first.args,requestId};
+ await c.store.saveOp({...first,operationId,requestId,args,resident:false,fingerprint:digest(canonical({tool:first.tool,args})),
+  response:{...first.response,operationId,requestId},bridge:{...first.bridge,launchId:randomUUID()}});
+ const original=await tree(c.env.dataDir),result=await c.assess();
+ assert.equal(result.globalFrozen,true);
+ assert.match(result.impacts.find(i=>i.operationId===op.operationId).reason,/operation coverage differs/);
+ assert.deepEqual(await tree(c.env.dataDir),original);
+});
+
 test('first read before snapshot: normal exit, unchanged disk and dispatched=false do not invent ownership or reopen',async t=>{
  const c=await fixture(t,{early:true}),before=await tree(c.env.dataDir),a=await c.assess();
  assert.equal(a.globalFrozen,true);assert.match(a.impacts[0].reason,/early read evidence coverage incomplete/);

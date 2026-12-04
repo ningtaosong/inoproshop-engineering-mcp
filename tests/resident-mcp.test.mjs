@@ -53,9 +53,9 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
     const data={applications:[{applicationId:APP,path:before.nodes[APP].path}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
     const organizing=['create_folder','move_object'].includes(req.command),moving=req.command==='move_object';
-    const taskUpdate=req.command==='task_update',taskCreate=req.command==='task_create',taskChanges=[];
+    const taskUpdate=req.command==='task_update',taskCreate=req.command==='task_create',taskAppend=req.command==='task_call_append',taskChanges=[];
     const taskOrder=Object.keys(before.nodes);
-    if(taskUpdate||taskCreate||req.command==='tasks')await put('task-order.json',taskOrder);
+    if(taskUpdate||taskCreate||taskAppend||req.command==='tasks')await put('task-order.json',taskOrder);
     if(taskUpdate){
      const fields=before.nodes[req.args.taskId].taskFields;
      if(req.args.intervalMs!==undefined&&req.args.intervalMs!==configuredIntervalMs({interval:fields.interval.value,interval_unit:fields.interval_unit.value}))taskChanges.push(['interval','t#'+req.args.intervalMs+'ms']);
@@ -65,7 +65,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
      const inventory=residentTaskInventory(before,req.args,taskOrder);
      Object.assign(data,inventory,{configurationVersion:taskConfigurationVersion(inventory),configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
     }
-    if(organizing||taskUpdate||taskCreate||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
+    if(organizing||taskUpdate||taskCreate||taskAppend||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
@@ -76,8 +76,8 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
        if(taskUpdate)Object.assign(data,verifyTaskUpdate(before,before,req.args,taskOrder));
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:taskCreate?'create-task':taskUpdate?'update-task-config':organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(taskCreate)await simulateTaskCreate(n,req,before,put,data);
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:taskCreate?'create-task':taskAppend?'append-task-call':taskUpdate?'update-task-config':organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(taskCreate||taskAppend)await simulateTaskBinding(n,req,before,put,data);
        else if(taskUpdate){
         for(const [field,value] of taskChanges){
          const event={field,nativeValue:value,status:'started'};
@@ -180,8 +180,13 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         }
         const returned={requestHash:hash(req),callHash:hash(call),returned:true};if(n.fault!=='save-return-missing')await put('save-returned.json',returned);
         const newHash=digest(await fs.readFile(file)),first={state:structuredClone(n.state),dirtyBefore:false,dirtyAfter:false,diskHash:newHash},second=structuredClone(first);
-        if(taskCreate){first.taskContext=await readJson(path.join(req.directory,'task-context.json'));second.taskContext=structuredClone(first.taskContext);}
+        if(taskCreate||taskAppend){first.taskContext=await readJson(path.join(req.directory,'task-context.json'));second.taskContext=structuredClone(first.taskContext);}
         if(n.fault==='saved-controller')second.taskContext.controller.version='changed after save';
+        if(n.fault==='saved-call-id'){
+         const nodes=second.state.nodes,leaf=Object.values(nodes).find(r=>r.parentId===req.args.taskId&&r.path.at(-1)==='Keep');
+         const id=randomUUID();
+         delete nodes[leaf.objectId];nodes[id]={...leaf,objectId:id};
+        }
         if(n.fault==='save-dirty')second.dirtyAfter=true;
         if(n.fault==='save-missing-dirty')delete first.dirtyBefore;
         if(n.fault==='save-dirty-type')first.dirtyBefore=0;
@@ -191,7 +196,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         const receipt={scheme:SAVE_POLICY,requestHash:hash(req),callHash:hash(call),returnedHash:hash(returned),firstReadHash:hash(first),secondReadHash:hash(second),beforeDiskHash:req.diskHash,afterDiskHash:newHash,projectHandle:after.projectHandle,projectPath:after.projectPath,snapshot:hash(actual),scope:'all current unsaved project contents',reopened:false};
         if(n.fault!=='save-receipt-missing')await put('save-receipt.json',receipt);
         Object.assign(data,{snapshot:hash(actual),residentVersion:hash({dependencies:actual,diskHash:newHash}),diskHash:newHash,memoryModified:true,memoryEditsInSession:n.writes,persistedToProject:true,persistedToWorkingCopy:false,saved:true,saveCalls:1,saveReceipt:receipt});
-        if(taskCreate)data.savedDiskHash=newHash;
+        if(taskCreate||taskAppend)data.savedDiskHash=newHash;
         if(n.onSaved)await n.onSaved(req,data);
        }
       }
@@ -330,7 +335,7 @@ test('resident dispatched path: genuinely different file snapshot still freezes 
  const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);
 });
 test('resident service: stale memory is zero-write rejection; later new read and explicit change supported',async t=>{const f=await fixture(t),r=await f.read();f.n.state.nodes[OBJ].implementation='x := 3;';assert.equal((await f.change(r,'stale')).status,'conflict');assert.equal(f.n.writes,0);assert.equal((await f.change(await f.read(),'new')).status,'succeeded');});
-test('resident service: unadapted save/create/copy/variables never use batch path',async t=>{const f=await fixture(t);for(const name of ['project_save','project_create','project_open_copy','variable_edit','task_call_append','library_catalog']){const r=await f.call(name,{...f.target,requestId:name});assert.equal(r.status,'unsupported',JSON.stringify(r));assert.equal(r.error.code,'RESIDENT_TOOL_NOT_ADAPTED');}assert.equal(f.n.requests.length,1);});
+test('resident service: unadapted save/create/copy/variables never use batch path',async t=>{const f=await fixture(t);for(const name of ['project_save','project_create','project_open_copy','variable_edit','task_call_replace','library_catalog']){const r=await f.call(name,{...f.target,requestId:name});assert.equal(r.status,'unsupported',JSON.stringify(r));assert.equal(r.error.code,'RESIDENT_TOOL_NOT_ADAPTED');}assert.equal(f.n.requests.length,1);});
 test('resident same-path file replacement is blocked even with identical bytes',async t=>{const f=await fixture(t);await fs.rename(f.file,f.file+'.original');await fs.copyFile(f.file+'.original',f.file);const r=await f.read();assert.equal(r.error.code,'RESIDENT_FILE_REPLACED');assert.equal(f.n.requests.length,1);});
 for(const fault of ['wrong-path','saved','missing-completion','exit'])test('resident evidence failure freezes without retry: '+fault,async t=>{const f=await fixture(t);f.n.fault=fault;const r=await f.read();assert.equal(r.status,'unknown',JSON.stringify(r));const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);assert.equal(f.n.launches,1);});
 test('resident list independent result identity check',async t=>{const f=await fixture(t);f.n.fault='list-row';const r=await f.call('object_list',{...f.target,offset:0,limit:50});assert.equal(r.status,'unknown');});
@@ -738,7 +743,7 @@ function retainedLifecycle(f){
 }
 async function closedFixture(f,code=0,signal=null){f.n.running=false;f.n.child.emit('exit',code,signal);await f.channel.observe();}
 const taskConfigId='6a8b8732-dbc4-4e45-92a6-811a6a01a0fe',deviceId='bae96937-5e0e-48a6-8b2a-2ca00576a271';
-async function taskCreateFixture(t){
+async function taskCreateFixture(t,append=false){
  const archived=JSON.parse(await fs.readFile(new URL('./fixtures/resident-first-list-20261126.json',import.meta.url),'utf8'));
  const rows=Object.values(archived.snapshots[1].dependencies.nodes),task=rows.find(n=>n.taskFields);
  const f=await fixture(t,{prepareState(s){
@@ -749,34 +754,52 @@ async function taskCreateFixture(t){
   const logic=structuredClone(rows.find(n=>n.objectId===rows.find(r=>r.objectId===task.applicationId).parentId));
   s.nodes[logic.objectId]=logic;s.nodes[APP].parentId=logic.objectId;s.nodes[APP].path=[...logic.path,'Application'];
   s.nodes[OBJ].path=[...s.nodes[APP].path,'Logic'];
-  s.nodes[taskConfigId].parentId=APP;s.nodes[task.objectId].calls=[['Logic','保留备注'],['Logic','']];
+  s.nodes[taskConfigId].parentId=APP;s.nodes[task.objectId].calls=append?[['Keep','保留备注\r\n第二行'],['Application.Keep','None']]:[['Logic','保留备注'],['Logic','']];
+  if(append)for(const [label] of s.nodes[task.objectId].calls){
+   const id=randomUUID();s.nodes[id]={objectId:id,parentId:task.objectId,applicationId:APP,nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',path:[...s.nodes[task.objectId].path,label],declaration:null,implementation:null,embeddedObjectTypes:[]};
+  }
  }});
  const q=await f.call('task_inspect',f.target),program=await f.read();
  assert.equal(q.status,'succeeded',JSON.stringify(q));assert.equal(program.status,'succeeded',JSON.stringify(program));
- return {f,args:{...f.target,name:'CycleProof058',requestId:'create-task-once',intervalMs:50,taskConfigurationId:taskConfigId,
+ return {f,args:{...f.target,...(append?{taskId:task.objectId,requestId:'append-once'}:{name:'CycleProof058',requestId:'create-task-once',intervalMs:50}),taskConfigurationId:taskConfigId,
   expectedTaskVersion:q.data.configurationVersion,expectedDiskHash:q.data.diskHash,programId:OBJ,expectedProgramHash:program.data.contentHash}};
 }
-async function simulateTaskCreate(n,req,before,put,data){
+async function simulateTaskBinding(n,req,before,put,data){
  const a=req.args,s=n.state,config=s.nodes[a.taskConfigurationId],p=residentObject(s,a.programId,APP);
- const controller={type:4102,id:'10f4 0002',version:'3.5.11.11'},id=randomUUID(),cid=randomUUID();
+ const creating=req.command==='task_create',id=creating?randomUUID():a.taskId,cid=randomUUID();
+ const controller={type:4102,id:'10f4 0002',version:'3.5.11.11'};
  await put('task-context.json',{configurationId:a.taskConfigurationId,deviceId,controller:{...controller,...(n.fault==='controller'?{version:'other'}:{})}});
- const added=structuredClone(Object.values(s.nodes).find(row=>row.taskFields));
- Object.assign(added,{objectId:id,parentId:a.taskConfigurationId,path:[...config.path,a.name],calls:[]});
- added.taskFields.priority.value='7';s.nodes[id]=added;
- await put('factory.json',{objectId:n.fault==='factory-id'?a.programId:id,state:structuredClone(s)});
- added.taskFields.interval.value='t#'+a.intervalMs+'ms';
- if(n.fault==='factory-default')added.watchdog.enabled.value=!added.watchdog.enabled.value;
- await put('task-period.json',structuredClone(s));
+ if(creating){
+  const added=structuredClone(Object.values(s.nodes).find(row=>row.taskFields));
+  Object.assign(added,{objectId:id,parentId:a.taskConfigurationId,path:[...config.path,a.name],calls:[]});
+  added.taskFields.priority.value='7';s.nodes[id]=added;
+  await put('factory.json',{objectId:n.fault==='factory-id'?a.programId:id,state:structuredClone(s)});
+  added.taskFields.interval.value='t#'+a.intervalMs+'ms';
+  if(n.fault==='factory-default')added.watchdog.enabled.value=!added.watchdog.enabled.value;
+  await put('task-period.json',structuredClone(s));
+ }
+ const added=s.nodes[id],index=added.calls.length;
  const label=p.path.at(-1);
- added.calls=[[label,'']];s.nodes[cid]={objectId:cid,parentId:id,applicationId:APP,nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',path:[...added.path,label],declaration:null,implementation:null,embeddedObjectTypes:[]};
+ if(!creating){
+  const old=Object.values(s.nodes).find(r=>r.parentId===id&&r.path.at(-1)==='Keep'),next=randomUUID();
+  delete s.nodes[old.objectId];s.nodes[next]={...old,objectId:next};
+  if(n.fault==='missing-leaf')delete s.nodes[next];
+  if(n.fault==='proxy-source')s.nodes[next].declaration='unexpected';
+  if(n.fault==='proxy-parent')s.nodes[next].parentId=APP;
+ }
+ added.calls.push([label,'']);
+ if(n.fault==='edited-comment')added.calls[0][1]='modified';
+ if(n.fault==='reordered')added.calls.reverse();
+ s.nodes[cid]={objectId:cid,parentId:id,applicationId:APP,nativeTypeId:'413e2a7d-adb1-4d2c-be29-6ae6e4fab820',path:[...added.path,label],declaration:null,implementation:null,embeddedObjectTypes:[]};
  if(n.fault==='extra-node'){const extra=randomUUID();s.nodes[extra]={...s.nodes[cid],objectId:extra};}
  await put('task-bound-order.json',Object.keys(s.nodes));
  await put('task-bound-context.json',{configurationId:a.taskConfigurationId,deviceId,controller:{...controller,...(n.fault==='bound-controller'?{version:'changed after bind'}:{})}});
  const prior=residentTaskInventory(before,a,Object.keys(before.nodes)),after=residentTaskInventory(s,a,Object.keys(s.nodes)),v=taskConfigurationVersion(after);
  Object.assign(data,{projectId:a.projectId,taskConfigurationId:a.taskConfigurationId,taskConfigurationPath:config.path,taskId:id,
   program:{objectId:p.objectId,applicationId:APP,path:p.path,contentHash:p.contentHash},controller,
-  before:prior,after,task:after.tasks.find(row=>row.taskId===id),calls:[{order:0,applicationId:APP,programId:p.objectId,raw:[label,'']}],
-  created:true,intervalMs:a.intervalMs,configurationVersion:v,taskConfigurationVersion:v,configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
+  before:prior,after,configurationVersion:v,taskConfigurationVersion:v,configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
+ if(creating)Object.assign(data,{task:after.tasks.find(row=>row.taskId===id),calls:[{order:0,applicationId:APP,programId:p.objectId,raw:[label,'']}],created:true,intervalMs:a.intervalMs});
+ else Object.assign(data,{afterAppend:after,appendedCall:{order:index,programId:p.objectId,raw:[label,'']},programEmbeddedObjectTypes:s.nodes[p.objectId].embeddedObjectTypes});
 }
 test('resident task create: single saved first call, status, fresh task inventory and normal EOF',async t=>{
  const {f,args}=await taskCreateFixture(t),before=structuredClone(f.n.state),result=await f.call('task_create',schemas.task_create.parse(args));
@@ -800,6 +823,30 @@ for(const fault of ['controller','bound-controller','saved-controller','factory-
   const {f,args}=await taskCreateFixture(t);f.n.fault=fault;
   const r=await f.call('task_create',args);assert.equal(r.status,'unknown',JSON.stringify(r));
   assert.equal(f.n.saves,['save-receipt-missing','saved-controller'].includes(fault)?1:0);
+ });
+}
+test('resident task append: ordered remarks, one save, original status, deduplication and normal EOF',async t=>{
+ const {f,args}=await taskCreateFixture(t,true),before=structuredClone(f.n.state);
+ const r=await f.call('task_call_append',schemas.task_call_append.parse(args));
+ assert.equal(r.status,'succeeded',JSON.stringify(r));outputSchemas.task_call_append.parse(r);
+ assert.deepEqual(r.data.appendedCall,{order:2,programId:OBJ,raw:['Logic','']});
+ assert.deepEqual(f.n.state.nodes[args.taskId].calls,[...before.nodes[args.taskId].calls,['Logic','']]);
+ assert.deepEqual(r.data.afterAppend,r.data.after);assert.equal(Object.hasOwn(r.data,'reopened'),false);
+ const ipc=path.join(f.config.dataDir,'ipc',r.operationId),native=await readJson(path.join(ipc,'result.json'));
+ assert.equal(native.data.reopened,false);assert.equal((await readJson(path.join(ipc,'completed.json'))).resultHash,hash(native));
+ assert.deepEqual((await f.service.call('operation_status',{operationId:r.operationId})).data,r.data);
+ assert.equal((await f.call('task_call_append',args)).operationId,r.operationId);
+ const last=await f.call('task_inspect',f.target);
+ assert.equal(last.data.configurationVersion,r.data.configurationVersion);
+ assert.equal(f.n.writes,1);assert.equal(f.n.saves,1);
+ await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
+ assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,5);
+});
+for(const fault of ['edited-comment','reordered','extra-node','missing-leaf','proxy-source','proxy-parent','bound-controller','save-receipt-missing','saved-call-id']){
+ test('resident task append rejects '+fault,async t=>{
+  const {f,args}=await taskCreateFixture(t,true);f.n.fault=fault;
+  const r=await f.call('task_call_append',args);assert.equal(r.status,'unknown',JSON.stringify(r));
+  assert.equal(f.n.saves,['save-receipt-missing','saved-call-id'].includes(fault)?1:0);
  });
 }
 async function existingTaskFixture(t){

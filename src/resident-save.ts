@@ -5,7 +5,7 @@ import {residentHash,residentDependencies,residentVersion,residentObject,residen
 import {buildStateView} from './resident-build.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
 import {verifyOrganizationChange} from './resident-organization.js';
-import {verifyTaskCreate,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
+import {verifyTaskBinding,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 
 export const SAVE_POLICY='resident-confirmed-change-save-v1';
 const equal=(a:unknown,b:unknown)=>residentHash(a)===residentHash(b);
@@ -20,11 +20,12 @@ export async function verifyWrittenState(request:any,directory:string,resultData
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  let expected=structuredClone(deps),action:string,insertion:any;
- if(request.command==='task_create'){
-  if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state))throw Error('Task create preconditions differ');
-  const created=await verifyTaskCreate(before.state,after.state,a,directory);
-  if(resultData&&Object.entries(created).some(([k,v])=>!equal(resultData[k],v)))throw Error('Task creation result differs');
-  expected=residentDependencies(after.state);action='create-task';
+ if(request.command==='task_create'||request.command==='task_call_append'){
+  if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state))throw Error('Task binding preconditions differ');
+  const creating=request.command==='task_create';
+  const binding=await verifyTaskBinding(before.state,after.state,a,directory,creating);
+  if(resultData&&Object.entries(binding).some(([k,v])=>!equal(resultData[k],v)))throw Error('Task binding result differs');
+  expected=residentDependencies(after.state);action=creating?'create-task':'append-task-call';
  }else if(request.command==='task_update'){
   const update=verifyTaskUpdate(before.state,after.state,a,await readJson(path.join(directory,'task-order.json')));
   if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state)||!update.changed)throw Error('Task save preconditions differ');
@@ -131,11 +132,12 @@ export async function verifyAutomaticSave(request:any,data:any,directory:string)
   !equal(call,{requestHash:residentHash(request),authorizationHash:residentHash(authorization),projectHandle:written.projectHandle,projectPath:written.projectPath,method:'ScriptProject.save',attempt:1})||
   !equal(returned,{requestHash:residentHash(request),callHash:residentHash(call),returned:true}))throw Error('Public save dispatch/return evidence differs');
  const stateView=buildStateView(written);
- const taskContext=request.command==='task_create'?await readJson(path.join(directory,'task-context.json')):undefined;
+ const taskBinding=request.command==='task_create'||request.command==='task_call_append';
+ const taskContext=taskBinding?await readJson(path.join(directory,'task-context.json')):undefined;
  for(const value of [first,second]) {
   if(value?.dirtyBefore!==false||value?.dirtyAfter!==false||typeof value.diskHash!=='string'||!/^[0-9a-f]{64}$/.test(value.diskHash)||value.diskHash===request.diskHash||!equal(buildStateView(value.state),stateView))throw Error('Saved current readback/dirty/file evidence differs');
-  if(['task_update','task_create'].includes(request.command)&&!equal(value.state,written))throw Error('Saved task state or open project ownership differs');
-  if(request.command==='task_create'&&!equal(value.taskContext,taskContext))throw Error('Saved task controller or configuration differs');
+  if((request.command==='task_update'||taskBinding)&&!equal(value.state,written))throw Error('Saved task state or open project ownership differs');
+  if(taskBinding&&!equal(value.taskContext,taskContext))throw Error('Saved task controller or configuration differs');
   residentDependencies(value.state);
  }
  if(first.diskHash!==second.diskHash)throw Error('Saved file version unstable');
