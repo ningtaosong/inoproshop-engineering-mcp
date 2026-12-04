@@ -4,6 +4,10 @@ const currentPackageVersion=JSON.parse(readPackageBytes(new URL('../package.json
 import {test} from 'node:test';import assert from 'node:assert/strict';import {EventEmitter} from 'node:events';import {promises as fs} from 'node:fs';import path from 'node:path';import os from 'node:os';import {randomUUID} from 'node:crypto';
 import {ResidentChannel,residentDependencies as deps,residentHash as hash,residentObject,residentMethod,residentProperty,verifyResidentResult} from '../dist/resident.js';
 import {SAVE_POLICY,saveReady} from '../dist/resident-save.js';
+import {residentOrganization,verifyOrganizationChange} from '../dist/resident-organization.js';
+import {FOLDER_NATIVE,ORGANIZATION_SCHEME} from '../dist/organization.js';
+import {nativeInventoryResult} from '../dist/queries.js';
+import {toolOutput} from '../dist/native-output.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {buildConservation,buildSourceVersion,checkedDiagnostics} from '../dist/resident-build.js';
@@ -16,7 +20,7 @@ function readNativeFixture(state,id){
  const type=state.nodes[id].nativeTypeId;
  if(type==='f8a58466-d7f6-439f-bbb8-d4600e41d099')return residentMethod(state,id,APP);
  if(type==='5a3b8626-d3e9-4f37-98b5-66420063d91e'||type==='792f2eb6-721e-4e64-ba20-bc98351056db')return residentProperty(state,id,APP);
- return residentObject(state,id,APP,true);
+ return residentObject(state,id,APP,true,true);
 }
 function state(file){const row=(id,parent,name,type,d,i)=>({objectId:id,applicationId:APP,parentId:parent,path:parent?['Application',name]:['Application'],nativeTypeId:type,declaration:d,implementation:i,embeddedObjectTypes:i===null?[]:[ST]});return {projectPath:file,projectHandle:0,thread:9,applications:[APP],openedProjects:{'0':{handle:0,path:file,library:false,primary:true}},nodes:{[APP]:row(APP,null,'Application',APP,null,null),[OBJ]:row(OBJ,APP,'Logic',POU,'PROGRAM Logic\nVAR\nx: DINT;\nEND_VAR','x := 1; // 中文')}};}
 test('archived native declaration and ST pair is a supported root PROGRAM',async()=>{
@@ -44,17 +48,30 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
     await put('before.json',{state:before,diskHash:req.diskHash});
     const data={applications:[{applicationId:APP,path:['Application']}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
     let status='succeeded';
-    if(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
+    const organizing=['create_folder','move_object'].includes(req.command),moving=req.command==='move_object';
+    if(organizing||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
       const patch=req.args.literalPatch;
-      if(req.command==='change'&&req.args.implementation===before.nodes[req.args.objectId].implementation&&req.args.declaration===before.nodes[req.args.objectId].declaration||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
+      if(moving&&req.args.sourceParentId===req.args.targetParentId||req.command==='change'&&req.args.implementation===before.nodes[req.args.objectId].implementation&&req.args.declaration===before.nodes[req.args.objectId].declaration||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
+       if(moving)Object.assign(data,verifyOrganizationChange(before,before,req.args,true));
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(req.command==='create_pou'){
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(organizing){
+        const a=req.args,nodes=n.state.nodes;
+        if(moving){
+         const target=nodes[a.targetParentId],source=nodes[a.objectId];
+         source.parentId=a.targetParentId;source.path=[...target.path,source.path.at(-1)];
+        }else{
+         const id=randomUUID();
+         nodes[id]={objectId:id,parentId:APP,applicationId:APP,nativeTypeId:FOLDER_NATIVE,isFolder:true,path:['Application',a.name],embeddedObjectTypes:[],declaration:null,implementation:null};
+        }
+        Object.assign(data,verifyOrganizationChange(before,n.state,a,moving));
+        if(n.fault==='organization-extra')nodes[OBJ].implementation+=' unexpected';
+       }else if(req.command==='create_pou'){
         const a=req.args,id=randomUUID(),header=a.pouType.toUpperCase()+' '+a.name+(a.returnType?' : '+a.returnType:'');
         n.state.nodes[id]={...before.nodes[OBJ],objectId:id,path:['Application',a.name],declaration:header,implementation:''};
         await put('factory.json',{objectId:id,state:structuredClone(n.state)});
@@ -173,6 +190,24 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
      if(n.fault==='extra-build')data.compileCalls=2;
     }
     if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,readNativeFixture(n.state,req.args.objectId));
+    if(req.command==='structure'){
+     const a=req.args;
+     if(!a.expectedVersion){
+      const all=Object.values(before.nodes),shown=all.slice(0,a.maxNodes),truncated=shown.length!==all.length;
+      const nodes=shown.map((row,index)=>({index,objectId:row.objectId,parentId:row.parentId,parentIndex:row.parentId===null?null:shown.findIndex(p=>p.objectId===row.parentId),
+       path:row.path,name:row.path.at(-1),nativeTypeId:row.nativeTypeId,pathComplete:true,kind:index===0?'application':'pou',typeBasis:index===0?'native-is_application':'native-type-id',
+       isDevice:false,childrenRead:!truncated,unavailableFields:[]}));
+      const inventory={projectId:a.projectId,projectPath:req.projectPath,diskHash:req.diskHash,nodes,scope:{description:'Native fixture tree',maxNodes:a.maxNodes,capturedNodes:shown.length,
+       treeComplete:!truncated,coverageComplete:!truncated,truncated,enumerationFailures:[]},identityLimitations:'fixture',organizationScheme:ORGANIZATION_SCHEME,
+       organizationVersions:truncated?{}:{[APP]:residentOrganization(before,a.projectId,APP).version}};
+      n.structureCapture={inventory,inventoryOperationId:req.operationId};
+     }
+     const capture=n.structureCapture,projected=nativeInventoryResult({status:'succeeded',operationId:req.operationId,data:capture.inventory},a,'project_structure',
+      {kind:a.expectedVersion?'recorded-inventory':'ide',inventoryOperationId:capture.inventoryOperationId});
+     if(projected.status==='succeeded'){
+      await put('structure.json',capture);Object.assign(data,projected.data);
+     }else{status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
+    }
     if(req.command==='list'){
      const objects=[],excluded=[];
      for(const [id,row] of Object.entries(n.state.nodes).sort(([a],[b])=>a.localeCompare(b))){
@@ -657,6 +692,50 @@ function retainedLifecycle(f){
  return {life,events,errors,counts};
 }
 async function closedFixture(f,code=0,signal=null){f.n.running=false;f.n.child.emit('exit',code,signal);await f.channel.observe();}
+test('resident organization: captured page continuation, root folder, move, same-position and EOF',async t=>{
+ const f=await fixture(t),query={projectId:f.target.projectId,offset:0,limit:1,maxNodes:100};
+ const checked=async(name,args)=>{const r=await f.call(name,args);assert.equal(r.status,'succeeded',JSON.stringify(r));return r;};
+ const first=await checked('project_structure',query),second=await checked('project_structure',{...query,offset:first.data.page.nextOffset,expectedVersion:first.data.version});
+ assert.deepEqual(second.data.readOrigin,{kind:'recorded-inventory',inventoryOperationId:first.operationId});
+ assert.equal(second.data.nodes[0].objectId,OBJ);assert.notEqual(first.data.version,first.data.organizationVersions[APP]);
+ const folder=await checked('folder_create',{...f.target,requestId:'folder',parentId:APP,name:'Blocks',expectedDiskHash:first.data.diskHash,expectedStructureVersion:first.data.organizationVersions[APP]});
+ const targetParentId=folder.data.object.objectId,move={...f.target,objectId:OBJ,sourceParentId:APP,targetParentId};
+ const moved=await checked('object_move',{...move,requestId:'move',expectedDiskHash:folder.data.diskHash,expectedStructureVersion:folder.data.structureVersion});
+ assert.equal(moved.data.object.parentId,targetParentId);assert.deepEqual((await f.read()).data.path,['Application','Blocks','Logic']);
+ const noop=await checked('object_move',{...move,requestId:'noop',sourceParentId:targetParentId,expectedDiskHash:moved.data.diskHash,expectedStructureVersion:moved.data.structureVersion});
+ assert.equal(noop.data.noOp,true);assert.equal(noop.data.saveCalls,0);assert.equal(f.n.writes,2);assert.equal(f.n.saves,2);
+ assert.equal(f.n.requests.filter(r=>r.command==='structure').length,2);
+ await closedFixture(f);const shutdown=retainedLifecycle(f);await shutdown.life.request('stdin-end');
+ assert.deepEqual(shutdown.errors,[]);assert.deepEqual(shutdown.events.map(e=>e.event),['shutdown-requested','observations-settled','lease-retained','shutdown-completed']);
+ assert.equal(shutdown.events[2].data.operations.length,7);
+});
+test('resident organization: partial inventory and expired page cannot authorize a write',async t=>{
+ const f=await fixture(t),query={projectId:f.target.projectId,offset:0,limit:1,maxNodes:1};
+ const partial=await f.call('project_structure',query);assert.equal(partial.status,'succeeded',JSON.stringify(partial));assert.deepEqual(partial.data.organizationVersions,{});
+ const refused=await f.call('folder_create',{...f.target,requestId:'partial',parentId:APP,name:'Blocks',expectedDiskHash:partial.data.diskHash,expectedStructureVersion:partial.data.version});
+ assert.equal(refused.error.code,'ORGANIZATION_VERSION_REQUIRED');assert.equal(f.n.requests.length,2);
+ const stale=await f.call('project_structure',{...query,offset:1,expectedVersion:'f'.repeat(64)});
+ assert.equal(stale.status,'conflict');assert.equal(f.n.saves,0);
+});
+test('resident organization: unexpected source change prevents save authorization',async t=>{
+ const f=await fixture(t),s=await f.call('project_structure',{projectId:f.target.projectId,offset:0,limit:10,maxNodes:100});
+ f.n.fault='organization-extra';
+ const r=await f.call('folder_create',{...f.target,requestId:'changed-source',parentId:APP,name:'Blocks',expectedStructureVersion:s.data.organizationVersions[APP],expectedDiskHash:s.data.diskHash});
+ assert.equal(r.status,'unknown');assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
+});
+test('resident organization: indivisible oversized structure metadata reports delivery failure and permits verified EOF',async t=>{
+ const f=await fixture(t);
+ f.n.state.nodes[OBJ].path=['Application','路'.repeat(16000)];
+ const q={projectId:f.target.projectId,offset:0,limit:1,maxNodes:100},first=await f.call('project_structure',q);
+ const r=await f.call('project_structure',{...q,offset:1,expectedVersion:first.data.version});
+ const response=toolOutput(r).structuredContent;
+ assert.equal(response.status,'unsupported');assert.equal(response.error.code,'NATIVE_METADATA_TOO_LARGE');
+ const operation=await f.service.store.operation(r.operationId),native=await readJson(path.join(operation.bridge.directory,'result.json'));
+ assert.equal(native.status,'succeeded');assert.equal(native.data.saveCalls,0);
+ await closedFixture(f);const shutdown=retainedLifecycle(f);await shutdown.life.request('stdin-end');
+ assert.deepEqual(shutdown.errors,[]);assert.equal(shutdown.events[2].data.operations.length,3);
+ assert.equal(operation.status,'succeeded');
+});
 test('retained shutdown: production current operations and normal exit avoid history without releasing leases',async t=>{
  const f=await fixture(t);assert.equal((await f.read()).status,'succeeded');await f.service.drain();
  const locks=await f.service.store.retainedLeaseEvidence(),images=await Promise.all(locks.map(x=>fs.readFile(x.file)));

@@ -20,7 +20,7 @@ import {isolationState,assertNotIsolated,maintenanceGuard} from './isolation.js'
 import {bindDirect,guardDirect} from './direct-project.js';
 import {verifyClosedResident} from './resident-reopen.js';
 import {explicitEarlyOpen} from './resident-early-open.js';
-import {residentHash,residentObject,residentDependencies,residentInitializerPlan} from './resident.js';
+import {residentHash,residentObject,residentDependencies,residentInitializerPlan,residentSaveCommands} from './resident.js';
 import {savedRegistryBinding,residentDisk} from './resident-saved.js';
 import {diagnosticStderr,errorDetails} from './exit-journal.js';
 import {verifyRegistrationPreserved} from './resident-save.js';
@@ -521,7 +521,8 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        if(op.resident&&(op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))){
+        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+        if(residentWrite){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
           await this.guardPending(op.tool,op.args,op.operationId,s);
@@ -538,7 +539,7 @@ export class EngineeringService {
         s.lastStateOperationId=op.operationId;await this.store.saveSession(s);
         // saveSession writes this session and increments the registry revision.
         if(track)statusAfter={...r,revision:r.revision+1};
-        if(op.resident&&(op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create'||op.tool==='code_apply_change'||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action))&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
+        if(residentWrite&&result.data?.saved===true)await fs.writeFile(path.join(op.bridge!.directory,'saved-registration-committed.json'),JSON.stringify({operationId:op.operationId,requestId:op.requestId,projectId:s.projectId,sessionId:s.sessionId,sourceHash:s.sourceHash,diskHash:s.diskHash,residentVersion:s.residentVersion,receiptHash:residentHash(result.data?.saveReceipt),buildApplicable:s.buildApplicable}),{flag:'wx'});
       }
     }
     op.status=result.status; op.finishedAt=new Date().toISOString();
@@ -605,7 +606,7 @@ export class EngineeringService {
     await this.guardPending(op.tool,op.args,op.operationId,s);
     op.resident=true;op.bridge={directory:this.store.file('ipc/'+op.operationId)};
     op.dispatchFiles=await targetFiles([s.workingPath]);await this.publishProgress(op);
-    const binding=['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(command)?await savedRegistryBinding(this.store,s):undefined;
+    const binding=residentSaveCommands.has(command)?await savedRegistryBinding(this.store,s):undefined;
     if(binding){await fs.mkdir(op.bridge.directory,{recursive:true});await fs.writeFile(path.join(op.bridge.directory,'saved-registration-before.json'),JSON.stringify(binding,null,2),{flag:'wx'});}
     const residentLeases=await Promise.all([this.store.file('service.lock'),this.store.sourceLock(s.sourcePath)].map(async p=>({path:p,sha256:digest(await fs.readFile(p))})));
     const raw=await this.adapter.executeResident({operationId:op.operationId,requestId:op.requestId,requestFingerprint:op.fingerprint,command,projectPath:s.workingPath,...(savedReopen?{fileGuard:savedReopen}:{}),args:{...args,residentLeases}},op.bridge.directory,async(pid,launchId)=>{op.bridge!.pid=pid;op.bridge!.launchId=launchId;await this.publishProgress(op);});
@@ -616,6 +617,8 @@ export class EngineeringService {
       await fs.writeFile(path.join(op.bridge.directory,'saved-registration-after.json'),JSON.stringify(after,null,2),{flag:'wx'});
       verifyRegistrationPreserved(binding,after,raw.data?.saved===true?channel?.afterDisk:binding.image);
     }
+    // Keep the verified native result in the lifecycle record. toolOutput
+    // bounds the structure page on both the initial call and status reads.
     return replySchema.parse(raw);
   }
   private publishTaskCallEvidence(file:string,value:unknown) {return atomicJson(file,value);}
@@ -1036,7 +1039,12 @@ export class EngineeringService {
   private async execute(op:Operation):Promise<Reply> {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
-    if(residentActive&&!(op.tool==='variable_edit'&&residentVariableCommands.has(a.action))&&!['project_open','object_list','object_read','pou_create','declaration_create','method_create','property_create','code_apply_change','project_build'].includes(op.tool))throw new ResidentRejectedBeforeDispatch();
+    const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
+      project_open:'inspect',project_structure:'structure',folder_create:'create_folder',object_move:'move_object',
+      object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
+      declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
+    } as Record<string,string>)[op.tool];
+    if(residentActive&&!residentCommand)throw new ResidentRejectedBeforeDispatch();
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);
@@ -1122,7 +1130,7 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    if((op.tool==='pou_create'||op.tool==='declaration_create'||op.tool==='method_create'||op.tool==='property_create')&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
       throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
     if(op.tool==='property_create'){
@@ -1150,8 +1158,22 @@ export class EngineeringService {
         throw new DomainError('failed','INVALID_DECLARATION','仅支持完整 GVL、同名 STRUCT 或普通枚举；枚举成员显式十进制整数-32768..32767、名称和值不重复，无属性/显式基类型/表达式；数组仅同名一维ARRAY[十进制下界..上界] OF DINT，0<=下界<=上界<=255，无初始化或其他别名');
     }
     if(s.sessionMode==='resident'){
-      const command=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'} as Record<string,string>)[op.tool];
+      const command=residentCommand;
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
+      if(command==='structure')return this.bridge(op,command,s,{...a,applicationId:s.applicationId});
+      if(command==='create_folder'||command==='move_object'){
+        if(a.expectedDiskHash!==s.diskHash||(await residentDisk(s.workingPath)).diskHash!==s.diskHash)
+          throw new DomainError('conflict','ORGANIZATION_DISK_CHANGED','结构或磁盘版本已变化');
+        const proven=(await this.store.operations()).some(previous=>{
+          if(!previous.resident||previous.project?.sessionId!==s.sessionId||previous.status!=='succeeded')return false;
+          const d=previous.response?.data as any;
+          if(d?.diskHash!==s.diskHash||d.applicationId!==a.applicationId)return false;
+          return previous.tool==='project_structure'&&d.scope?.coverageComplete===true&&d.scope.truncated===false&&d.organizationVersions?.[a.applicationId]===a.expectedStructureVersion||
+            ['folder_create','object_move'].includes(previous.tool)&&d.structuralEvidence?.verified===true&&d.structureVersion===a.expectedStructureVersion;
+        });
+        if(!proven)throw new DomainError('conflict','ORGANIZATION_VERSION_REQUIRED','需要同会话完整结构清单或已核对结构操作的当前组织版本');
+        return this.bridge(op,command,s,{...a,expectedResidentVersion:s.residentVersion});
+      }
       if(command==='create_pou'||command==='create_declaration'||command==='create_method'||command==='create_property'){
         if(a.expectedSnapshot!==s.snapshot||!s.residentVersion||(await residentDisk(s.workingPath)).diskHash!==s.diskHash)
           throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','请重新列出当前工程对象后决定是否创建');
@@ -1453,7 +1475,7 @@ export class EngineeringService {
   private async nativePage(op:Operation,s:Session,currentHash:string):Promise<Reply> {
     const a=op.args;
     if(!a.expectedVersion)throw new DomainError('conflict','NATIVE_PAGE_VERSION_REQUIRED','续页必须使用原清单版本，未启动 IDE');
-    const source=(await this.store.operations()).find(o=>o.status==='succeeded'&&o.tool===op.tool&&o.args.projectId===a.projectId&&o.args.deviceId===a.deviceId&&o.args.applicationId===a.applicationId&&o.args.targetKind===a.targetKind&&
+    const source=(await this.store.operations()).find(o=>!o.resident&&o.status==='succeeded'&&o.tool===op.tool&&o.args.projectId===a.projectId&&o.args.deviceId===a.deviceId&&o.args.applicationId===a.applicationId&&o.args.targetKind===a.targetKind&&
       o.args.offset===0&&!o.args.valueRead&&!o.args.fieldRead&&!o.args.sourceRead&&(o.response?.data?.readOrigin as any)?.kind==='ide'&&o.response?.data?.version===a.expectedVersion);
     if(!source || source.response!.data!.diskHash!==currentHash || source.args.maxNodes!==a.maxNodes || source.args.maxParameters!==a.maxParameters || source.args.maxReferences!==a.maxReferences ||
       op.tool==='variable_inspect'&&(source.args.objectId!==a.objectId||source.args.name!==a.name||source.args.caseSensitive!==a.caseSensitive||source.args.maxObjects!==a.maxObjects||source.args.maxEntries!==a.maxEntries||

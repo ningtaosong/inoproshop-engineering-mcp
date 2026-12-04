@@ -4,6 +4,7 @@ import {readJson,codeHash} from './storage.js';
 import {residentHash,residentDependencies,residentVersion,residentObject,residentMethod,residentMethodParent,residentPropertyTree,residentEditTarget,residentInitializerPlan} from './resident.js';
 import {buildStateView} from './resident-build.js';
 import {planStructField,applyStructInsertion} from './struct-field.js';
+import {verifyOrganizationChange} from './resident-organization.js';
 
 export const SAVE_POLICY='resident-confirmed-change-save-v1';
 const equal=(a:unknown,b:unknown)=>residentHash(a)===residentHash(b);
@@ -17,8 +18,13 @@ export async function verifyWrittenState(request:any,directory:string) {
  const [before,checkpoint,pre,dispatch,after,check]=await Promise.all(['before','checkpoint','predispatch','dispatch','after','verification'].map(n=>readJson(path.join(directory,n+'.json'))));
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
- const expected=structuredClone(deps);let action:string,insertion:any;
- if(request.command==='create_property'){
+ let expected=structuredClone(deps),action:string,insertion:any;
+ if(request.command==='create_folder'||request.command==='move_object'){
+  const moving=request.command==='move_object';
+  if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state)||!verifyOrganizationChange(before.state,after.state,a,moving).changed)
+   throw Error('Organization save preconditions differ');
+  expected=residentDependencies(after.state);action=moving?'move-object':'create-folder';
+ }else if(request.command==='create_property'){
   const fb=residentMethodParent(before.state,a.parentId,a.applicationId),h=propertyHeader(a.declaration,true);
   const writable=a.propertyMode==='read-write';
   if(a.expectedSnapshot!==residentHash(deps)||a.expectedDiskHash!==before.diskHash||a.expectedParentHash!==fb.contentHash||
@@ -98,6 +104,7 @@ export async function verifyWrittenState(request:any,directory:string) {
    expected.nodes[a.objectId]=node;action=object.objectType==='method'?'replace-method-text':object.objectType==='property_get'?'replace-get-text':'replace-set-text';
   }else if(request.command==='change'&&object.hasImplementation&&a.declaration===object.declaration&&typeof a.implementation==='string'&&a.implementation!==object.implementation){
    action='replace-implementation';expected.nodes[a.objectId].implementation=a.implementation;
+   if(before.state.nodes[a.objectId].parentId!==a.applicationId&&(!equal(pre.state,before.state)||!equal(after.state,{...before.state,nodes:{...before.state.nodes,[a.objectId]:expected.nodes[a.objectId]}})))throw Error('Folder POU edit changed other state');
   }else throw Error('Unsupported resident write');
  }
  if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(residentDependencies(pre?.state),deps)||pre.diskHash!==before.diskHash||!equal(dispatch,{operationId:request.operationId,requestId:request.requestId,action,...(insertion?{insertion}:{})}))throw Error('Save checkpoint/predispatch differs');

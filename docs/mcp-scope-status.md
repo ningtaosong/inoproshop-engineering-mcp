@@ -8,6 +8,8 @@
 
 ## 产品边界
 
+0.56.0 功能分支正在验证常驻结构查询、Application 直接根文件夹创建和 ST POU 移动。移动后的已有源码按原 GUID 读改；同位置的移动请求只核对现状。[对象组织范围](resident-object-organize-0560.md)
+
 main 当前为 0.55.0 候选版，根普通 ST 功能块支持[直接 PUBLIC DINT 可写属性创建及两侧源码编辑](resident-property-set-0550.md)，支持[直接 PUBLIC DINT 只读属性创建与 Get 编辑](resident-property-get-0541.md)，也支持[直接 PUBLIC 方法创建与修改](resident-method-0530.md)。Application 根 GVL、普通 STRUCT、普通 enum 及限定一维 DINT 数组可在常驻工程中创建并自动保存一次，编译须明确请求。[声明创建范围与验收](resident-declaration-create-0520.md) · [ST POU 创建](resident-pou-create-0510.md)
 
 从 0.50.0 起，常驻根 GVL 可编辑完整、非空的具名聚合初值，支持替换一个已有显式值或补写一个缺少显式值的直接字段。类型须为同一 Application 的根 STRUCT，全部直接字段均为普通 BOOL、DINT 或 TIME。补写时若该成员已有值，请求会被拒绝。[成员替换](resident-set-member-initializer-0490.md) · [成员补写与关闭取证边界](resident-add-member-initializer-0500.md) 常驻根普通 ST POU 的普通 VAR 和根 GVL 的 VAR_GLOBAL 也支持同步修改已有单变量的类型和显式初值。[类型与初值同步修改](resident-variable-set-type-0480.md)
