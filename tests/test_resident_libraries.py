@@ -55,6 +55,168 @@ class LibraryCases(unittest.TestCase):
         return self.session.handle(dict(operationId=str(uuid.uuid4()),command='libraries',args=args))
     def catalog(self,**args):
         return self.session.handle(dict(operationId=str(uuid.uuid4()),command='catalog',args=dict(args,applicationId=APP)))
+    def setup_add(self):
+        self.manager.references=[]
+        self.installed=Installed()
+        self.installed.displayname='Math 数学😀, 1'
+        self.installed.default_namespace='MATH'
+        self.repo=Repository([self.installed])
+        def catalog(with_native=False):
+            result=reader.read_installed_inventory(self.repo,c.text_type)
+            return result if with_native else result[0]
+        def managed(manager,inventory,row):
+            if not reader.complete_library_inventory(inventory):raise c.Rejection('Incomplete direct library inventory')
+            return reader.direct_managed_identities(manager,row,self.repo,c.text_type)
+        self.adapter.catalog_reader=catalog
+        self.adapter.managed_reader=managed
+        self.adapter.method_file_writable=lambda:None
+        self.adapter.method_permission=lambda oid:self.assertEqual(oid,self.manager.guid)
+        self.disk='a'*64
+        self.writes=0
+        self.saves=0
+        def add(library):
+            self.assertIs(library,self.installed)
+            self.writes+=1
+            ref=Ref()
+            ref.id='1205';ref.name=library.displayname;ref.namespace=library.default_namespace
+            ref.is_managed=True;ref.is_placeholder=False;ref.managed_library=library
+            self.manager.references.append(ref)
+        self.manager.add_library=add
+        project=self.adapter.project
+        project.dirty=False
+        def save():
+            self.saves+=1
+            self.disk='b'*64
+        project.save=save
+        def authorize(ready):
+            return dict(scheme=ready['scheme'],beforeDisk=ready['beforeDisk'],requestHash=ready['requestHash'],readyHash=c.digest(ready))
+        self.session=c.ResidentSession(self.adapter,lambda:self.disk,lambda n,v:self.evidence.update({n:copy.deepcopy(v)}),authorize_save=authorize)
+
+    def add_request(self,**change):
+        inv=self.call()['data']
+        cat=self.catalog()['data']['catalogInventory']
+        self.evidence.clear()
+        args=dict(applicationId=APP,projectId='10000000-0000-4000-8000-000000000012',targetKind='application',
+            managerId=self.manager.guid,maxReferences=2000,expectedDiskHash=self.disk,expectedResidentVersion=inv['residentVersion'],
+            expectedReferenceVersion=inv['libraryInventory']['configurationVersion'],referenceCaptureHash=inv['libraryCaptureHash'],
+            installedIdentity=cat['entries'][0]['identity'],expectedCatalogVersion=cat['catalogVersion'],expectedNamespace='MATH')
+        args.update(change)
+        return self.session.handle(dict(command='add_library',operationId=str(uuid.uuid4()),requestId='native-add',directory='fixture',
+            savePolicy='resident-confirmed-change-save-v1',initialDisk=dict(diskHash=self.disk),args=args))
+
+    def test_direct_add_and_exact_noop(self):
+        self.setup_add()
+        old=Ref();old.namespace='OLD';old.placeholder_name=None
+        self.manager.references=[old]
+        first=self.add_request()
+        self.assertEqual(first['status'],'succeeded',first)
+        data=first['data']
+        self.assertEqual((self.writes,self.saves,data['saveCalls']),(1,1,1))
+        self.assertFalse(data['reopened'])
+        self.assertEqual(data['addedReference']['rawFields']['namespace'],'MATH')
+        self.assertEqual(data['before']['references'],data['after']['references'][:-1])
+        self.assertIsNone(data['before']['references'][0]['rawFields']['placeholder_name'])
+        self.assertEqual(self.evidence['save-read-first.json'],self.evidence['save-read-second.json'])
+        again=self.add_request()
+        self.assertEqual(again['status'],'succeeded',again)
+        self.assertTrue(again['data']['noOp'])
+        self.assertEqual((self.writes,self.saves,again['data']['saveCalls']),(1,1,0))
+        self.assertEqual(self.evidence['library-after.json'],self.evidence['before.json'])
+        self.assertNotIn('dispatch.json',self.evidence)
+        # The existing batch contract matches the reference name case-insensitively
+        # and checks all six fields of the underlying ManagedLib exactly.
+        self.manager.references[-1].name=self.installed.displayname.upper()
+        self.assertNotEqual(self.manager.references[-1].name,self.installed.displayname)
+        same=self.add_request()
+        self.assertEqual(same['status'],'succeeded',same)
+        self.assertTrue(same['data']['noOp'])
+        self.assertEqual((self.writes,self.saves),(1,1))
+
+    def test_exact_reference_rejects_source_or_disk_change_in_last_catalog_read(self):
+        for fault in ('source','disk'):
+            self.setup_add()
+            self.assertEqual(self.add_request()['status'],'succeeded')
+            original=self.adapter.catalog_reader
+            plan_reads=[]
+            def capture(with_native=False):
+                value=original(with_native)
+                if with_native:
+                    plan_reads.append(True)
+                    if len(plan_reads)==2:
+                        if fault=='source':self.app.children[0].textual_implementation.text='changed during catalog read'
+                        else:self.disk='c'*64
+                return value
+            self.adapter.catalog_reader=capture
+            result=self.add_request()
+            self.assertEqual(len(plan_reads),2)
+            self.assertEqual(result['status'],'conflict',result)
+            self.assertFalse(result['data']['recoverableRejection'])
+            self.assertIsNotNone(self.session.poison)
+            before=self.evidence['before.json'];after=self.evidence['library-after.json']
+            self.assertEqual(after,dict(state=self.adapter.snapshot(),diskHash=self.disk))
+            self.assertEqual(before['state']==after['state'],fault=='disk')
+            self.assertEqual(before['diskHash']==after['diskHash'],fault=='source')
+            self.assertEqual((self.writes,self.saves,result['data']['saveCalls']),(1,1,0))
+            for name in ('dispatch.json','no-op.json','save-call.json'):self.assertNotIn(name,self.evidence)
+
+    def test_add_conflicts_precede_dispatch(self):
+        self.setup_add()
+        for changes in [dict(expectedNamespace='other'),dict(managerId=APP),dict(expectedCatalogVersion='0'*64),
+                        dict(expectedDiskHash='1'*64),dict(expectedReferenceVersion='2'*64),dict(referenceCaptureHash='3'*64)]:
+            result=self.add_request(**changes)
+            self.assertEqual(result['status'],'conflict',result)
+        ref=Ref();ref.namespace='old';ref.placeholder_name=self.installed.title
+        self.manager.references=[ref]
+        self.assertEqual(self.add_request()['status'],'conflict')
+        ref.placeholder_name='another';ref.namespace='math'
+        self.assertEqual(self.add_request()['status'],'conflict')
+        ref.namespace='old';ref.is_managed=True;ref.is_placeholder=False;ref.managed_library=self.installed
+        self.assertEqual(self.add_request()['status'],'conflict')
+        ref.is_managed=False;ref.is_placeholder=True;ref.placeholder_name=None
+        self.installed.title='None'
+        self.assertEqual(self.add_request()['status'],'conflict')
+        self.assertEqual((self.writes,self.saves),(0,0))
+
+    def test_file_and_manager_permissions_precede_native_add(self):
+        for blocked in ('file','first-manager-check','predispatch-manager-check'):
+            self.setup_add()
+            checks=[]
+            def writable():
+                if blocked=='file':raise c.Rejection('Project file is read-only')
+            def permission(oid):
+                self.assertEqual(oid,self.manager.guid)
+                checks.append(oid)
+                if len(checks)==(2 if blocked=='predispatch-manager-check' else 1):
+                    raise c.Rejection('Permission denied')
+            self.adapter.method_file_writable=writable
+            self.adapter.method_permission=permission
+            response=self.add_request()
+            self.assertEqual(response['status'],'conflict',response)
+            self.assertEqual(len(checks),{'file':0,'first-manager-check':1,'predispatch-manager-check':2}[blocked])
+            self.assertNotIn('dispatch.json',self.evidence)
+            self.assertEqual((self.writes,self.saves),(0,0))
+
+    def test_partial_add_and_failed_save(self):
+        for fault in ('partial','source','save','readback'):
+            self.setup_add()
+            add=self.manager.add_library
+            def mutate(lib):
+                add(lib)
+                if fault=='partial':raise ValueError('public add returned partial state')
+                if fault=='source':self.app.children[0].textual_implementation.text='unexpected change'
+            self.manager.add_library=mutate
+            save=self.adapter.project.save
+            def persist():
+                save()
+                if fault=='save':raise IOError('save failed')
+                if fault=='readback':self.manager.references[0].managed_library.version='changed after save'
+            self.adapter.project.save=persist
+            result=self.add_request()
+            self.assertEqual(result['status'],'unknown',result)
+            self.assertIsNotNone(self.session.poison)
+            self.assertEqual(self.writes,1)
+            self.assertEqual(self.saves,0 if fault in ('partial','source') else 1)
+
     def test_installed_catalog_reenumerates_the_native_repository(self):
         repo=Repository([Installed()])
         self.adapter.catalog_reader=lambda:reader.read_installed_inventory(repo,c.text_type)[0]

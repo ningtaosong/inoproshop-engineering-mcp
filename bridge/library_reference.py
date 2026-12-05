@@ -55,6 +55,20 @@ def read_installed_inventory(librarymanager,text):
             'entries':rows,'repositories':repositories,'failures':failures,
             'enumerationComplete':len(failures)==0,'total':len(rows)},native
 
+def direct_managed_identities(manager,row,repository,text):
+    observed=[]
+    for ref in manager.references:
+        if not ref.is_managed:
+            observed.append(None)
+            continue
+        managed=ref.managed_library
+        fields=dict(company=text(managed.company),title=text(managed.title))
+        if text(ref.name).lower()==row['displayName'].lower():
+            fields.update(displayName=text(managed.displayname),version=text(managed.version),
+                defaultNamespace=text(managed.default_namespace),repositoryFile=text(repository.get_file_path(managed)))
+        observed.append(fields)
+    return observed
+
 def library_digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode('utf-8')).hexdigest()
 
