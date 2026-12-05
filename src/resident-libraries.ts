@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {clearTarget,clearResolution} from './library-placeholder-clear.js';
 import {DomainError,reply,type Reply} from './contracts.js';
 import {catalogResult,completeLibraryInventory,completePlaceholderInventory,LIB_CATALOG_SCHEME,LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,libraryConfigurationVersion,placeholderConfigurationVersion,libraryInventoryResult} from './libraries.js';
 import type {ProcessIdentity} from './lease-process.js';
@@ -161,7 +162,9 @@ export function deliveredPlaceholderMatches(source:Reply,args:any):boolean {
 // The two query receipts must belong to this launch and expose their respective targets.
 export async function verifyLibrarySources(request:any,directory:string,launchId:string,identity:ProcessIdentity){
   const a=request.args;
-  for(const [id,command] of [[a.referenceOperationId,'libraries'],[a.catalogOperationId,'catalog']]){
+  const clearing=request.command==='clear_placeholder',sources=[[a.referenceOperationId,'libraries']];
+  if(!clearing)sources.push([a.catalogOperationId,'catalog']);
+  for(const [id,command] of sources){
     const source=path.join(path.dirname(directory),id);
     const [req,raw,verified]=await Promise.all(['request','result','service-verification'].map(n=>readJson(path.join(source,n+'.json'))));
     if(req?.operationId!==id||req.command!==command||req.launchId!==launchId||req.projectPath!==request.projectPath||
@@ -170,13 +173,16 @@ export async function verifyLibrarySources(request:any,directory:string,launchId
        verified.launchId!==launchId||verified.requestHash!==residentHash(req)||verified.resultHash!==residentHash(raw))
       throw Error('Direct library query evidence belongs to another request, file or session');
     await verifyResidentCompletion(req,raw,source,identity);
+    if(clearing&&(req.sequence>=request.sequence||req.fileIdentity!==request.fileIdentity))
+      throw Error('Clear reference page belongs to another file or sequence');
     if(command==='libraries'){
       const sourcePage=residentLibraryPage(raw,req.args),page=sourcePage.data as any;
       if(req.args.projectId!==a.projectId||raw.data.libraryCaptureHash!==a.referenceCaptureHash||
          req.args.maxReferences!==a.maxReferences||!completeLibraryInventory(page,true)||
          page.configurationVersion!==a.expectedReferenceVersion||page.managers.length!==1||page.managers[0].managerId!==a.managerId)
         throw Error('Direct reference operation did not confirm the requested manager and version');
-      if(request.command==='resolve_placeholder'&&(!completePlaceholderInventory(page,true)||
+      if(clearing)clearTarget(page,a,true,true);
+      if((request.command==='resolve_placeholder'||clearing)&&(!completePlaceholderInventory(page,true)||
          page.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
          !deliveredPlaceholderMatches(sourcePage,a)||page.references.filter((ref:any)=>ref.managerId===a.managerId&&ref.rawFields.id===a.placeholderReferenceId&&
            ref.rawFields.explicit_redirection===a.expectedExplicitRedirection).length!==1))
@@ -284,37 +290,73 @@ async function verifyPlaceholderChange(plan:any,before:any,after:any,a:any,row:a
     beforePlaceholderVersion:original.placeholderConfigurationVersion,placeholderVersion:inventory.placeholderConfigurationVersion}};
 }
 
+async function verifyPlaceholderClear(plan:any,before:any,after:any,a:any,directory:string,read:typeof readJson){
+  const original=plan.references,inventory=original.inventory,nodes=before.state.nodes;
+  verifyDirectInventory(inventory,before,a);
+  const target=clearTarget(inventory,a,true),manager=nodes[a.managerId],app=nodes[a.applicationId];
+  const logic=nodes[app.parentId],device=logic&&nodes[logic.parentId];
+  if(!device||device.nativeTypeId!=='225bfe47-7336-4dbc-9419-4105a7c831fa'||manager.parentId!==app.objectId||
+     Object.values<any>(nodes).filter(n=>n.nativeTypeId===device.nativeTypeId&&equal(n.path,device.path)).length!==1||
+     !equal(logic.path,[...device.path,'Plc Logic'])||!equal(app.path.slice(0,-1),logic.path)||
+     !equal(original.context,{ideVersion:'1.9.1.6',controller:{type:4102,id:'10f4 0002',version:'3.5.11.11'},deviceId:device.objectId})||
+     !equal(original.target,target)||!equal(plan.target,target)||!equal(original.resolution,clearResolution(target))||
+     inventory.placeholderConfigurationVersion!==a.expectedPlaceholderVersion)
+    throw Error('Placeholder clear controller, owner or original override differs');
+  const post=await read(path.join(directory,'library-cleared.json'));
+  verifyDirectInventory(post.inventory,after,a);
+  const cleared=clearTarget(post.inventory,a,false),resolution=clearResolution(cleared);
+  const fields={...target.rawFields};
+  for(const key of ['explicit_redirection','is_redirected','effective_resolution','resolution_info'])fields[key]=cleared.rawFields[key];
+  const refs=[...inventory.references];refs[target.index]={...target,rawFields:fields,resolutionStatus:cleared.resolutionStatus};
+  const direct=[...manager.directLibraries];direct[target.order]=fields;
+  if(!equal(post.target,cleared)||!equal(post.context,original.context)||!equal(post.resolution,resolution)||
+     !equal(post.inventory,{...inventory,references:refs,configurationVersion:post.inventory.configurationVersion,
+       placeholderConfigurationVersion:post.inventory.placeholderConfigurationVersion})||
+     !equal(after.state,{...before.state,nodes:{...nodes,[a.managerId]:{...manager,directLibraries:direct}}}))
+    throw Error('Unrelated state or native resolution changed during placeholder clear');
+  return {inventory:post.inventory,fields:{cleared:true,buildApplicable:false,placeholderReferenceId:a.placeholderReferenceId,
+    targetBefore:target,targetImmediate:cleared,targetAfter:cleared,resolution,
+    beforePlaceholderVersion:inventory.placeholderConfigurationVersion,placeholderVersion:post.inventory.placeholderConfigurationVersion}};
+}
+
 export async function verifyLibraryChange(request:any,before:any,after:any,directory:string,result:any,changed:boolean,read=readJson){
   const a=request.args;
   const [plan,pre]=await Promise.all(['library-plan','library-predispatch'].map(n=>read(path.join(directory,n+'.json'))));
   if(a.expectedDiskHash!==before.diskHash||a.expectedResidentVersion!==residentVersion(residentDependencies(before.state),before.diskHash)||
-     !equal(pre,plan)||!plan?.catalog||plan.catalog.enumerationComplete!==true||plan.catalog.catalogVersion!==a.expectedCatalogVersion)
-    throw Error('Library add predispatch evidence differs');
-  verifyCatalogInventory(plan.catalog);
-  const row=plan.catalog.entries.find((r:any)=>r.identity===a.installedIdentity);
-  const resolving=request.command==='resolve_placeholder';
-  if(!row||!row.defaultNamespace||!resolving&&row.defaultNamespace!==a.expectedNamespace)throw Error('Direct library target differs from installed catalog');
+     !equal(pre,plan))throw Error('Library predispatch evidence differs');
   const original=plan.references,inv=original.inventory;
   if(a.referenceCaptureHash!==residentHash(inv)||a.expectedReferenceVersion!==inv.configurationVersion)throw Error('Direct reference inventory differs from the submitted query');
   let inventory=inv,fields={};
-  if(resolving){
-    ({inventory,fields}=await verifyPlaceholderChange(plan,before,after,a,row,changed,directory,read));
+  if(request.command==='clear_placeholder'){
+    if(!changed)throw Error('Clear requires an existing explicit override');
+    ({inventory,fields}=await verifyPlaceholderClear(plan,before,after,a,directory,read));
   }else{
-    const exact=directReference(original,before,a,row);
-    if(changed){
-      const post=await read(path.join(directory,'library-added.json'));
-      const added=directReference(post,after,a,row);inventory=post.inventory;
-      if(exact||!added||added.rawFields.name!==row.displayName||!equal(inventory.references,[...inv.references,added])||
-         !equal(post.managed.slice(0,-1),original.managed)||inv.references.some((r:any)=>r.rawFields.id===added.rawFields.id))
-        throw Error('Direct library addition changed earlier references or managed identities');
-      const node=before.state.nodes[a.managerId],manager={...node,directLibraries:[...node.directLibraries,added.rawFields]};
-      verifyLibraryEditState(before.state,after.state,manager,row);
-      fields={addedReference:added};
-    }else if(!exact)throw Error('Library no-op does not identify the same installed ManagedLib');
+    if(!plan.catalog||plan.catalog.enumerationComplete!==true||plan.catalog.catalogVersion!==a.expectedCatalogVersion)
+      throw Error('Library catalog predispatch evidence differs');
+    verifyCatalogInventory(plan.catalog);
+    const row=plan.catalog.entries.find((r:any)=>r.identity===a.installedIdentity);
+    const resolving=request.command==='resolve_placeholder';
+    if(!row||!row.defaultNamespace||!resolving&&row.defaultNamespace!==a.expectedNamespace)throw Error('Direct library target differs from installed catalog');
+    if(resolving){
+      ({inventory,fields}=await verifyPlaceholderChange(plan,before,after,a,row,changed,directory,read));
+    }else{
+      const exact=directReference(original,before,a,row);
+      if(changed){
+        const post=await read(path.join(directory,'library-added.json'));
+        const added=directReference(post,after,a,row);inventory=post.inventory;
+        if(exact||!added||added.rawFields.name!==row.displayName||!equal(inventory.references,[...inv.references,added])||
+           !equal(post.managed.slice(0,-1),original.managed)||inv.references.some((r:any)=>r.rawFields.id===added.rawFields.id))
+          throw Error('Direct library addition changed earlier references or managed identities');
+        const node=before.state.nodes[a.managerId],manager={...node,directLibraries:[...node.directLibraries,added.rawFields]};
+        verifyLibraryEditState(before.state,after.state,manager,row);
+        fields={addedReference:added};
+      }else if(!exact)throw Error('Library no-op does not identify the same installed ManagedLib');
+    }
+    fields={...fields,installedIdentity:row.identity,installed:row,catalogVersion:plan.catalog.catalogVersion};
   }
   if(result){
-    const expected={projectId:a.projectId,applicationId:a.applicationId,managerId:a.managerId,installedIdentity:row.identity,installed:row,
-      catalogVersion:plan.catalog.catalogVersion,before:inv,beforeReferenceVersion:inv.configurationVersion,changed,noOp:!changed,
+    const expected={projectId:a.projectId,applicationId:a.applicationId,managerId:a.managerId,
+      before:inv,beforeReferenceVersion:inv.configurationVersion,changed,noOp:!changed,
       after:{...inventory,diskHash:result.diskHash},referenceVersion:inventory.configurationVersion,...fields};
     if(Object.entries(expected).some(([k,v])=>!equal(result[k],v)))throw Error('Direct library result differs from verified state');
   }

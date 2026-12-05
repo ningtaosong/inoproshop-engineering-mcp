@@ -523,7 +523,7 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add','library_placeholder_resolve'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add','library_placeholder_resolve','library_placeholder_clear'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
         if(residentWrite){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
@@ -627,7 +627,7 @@ export class EngineeringService {
     // bounds the structure page on both the initial call and status reads.
     const result=replySchema.parse(raw);
     // The optional reopened:true field describes the batch save/reopen lifecycle.
-    if((command==='task_create'||command==='task_call_append'||command==='task_call_replace')&&result.data)delete result.data.reopened;
+    if((command==='task_create'||command==='task_call_append'||command==='task_call_replace'||command==='clear_placeholder')&&result.data)delete result.data.reopened;
     if(command==='libraries'&&result.status==='succeeded')return residentLibraryPage(result,args);
     if(command==='catalog'&&result.status==='succeeded')return residentCatalogPage(result,args);
     return command==='tasks'?taskResult(result,args):result;
@@ -1051,7 +1051,7 @@ export class EngineeringService {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
     const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
-      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',library_reference_add:'add_library',library_placeholder_resolve:'resolve_placeholder',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
+      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',library_reference_add:'add_library',library_placeholder_resolve:'resolve_placeholder',library_placeholder_clear:'clear_placeholder',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
       object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
       declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
     } as Record<string,string>)[op.tool];
@@ -1150,7 +1150,7 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add','library_placeholder_resolve'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add','library_placeholder_resolve','library_placeholder_clear'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
       throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
     if(op.tool==='property_create'){
@@ -1176,6 +1176,23 @@ export class EngineeringService {
       if(s.targetKind==='pool' || a.parentId!==s.applicationId)throw new DomainError('conflict','PARENT_MISMATCH','仅允许选定 Application 根节点');
       if(!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(a.name) || !declarationMatches(a.objectType,a.name,a.declaration,true))
         throw new DomainError('failed','INVALID_DECLARATION','仅支持完整 GVL、同名 STRUCT 或普通枚举；枚举成员显式十进制整数-32768..32767、名称和值不重复，无属性/显式基类型/表达式；数组仅同名一维ARRAY[十进制下界..上界] OF DINT，0<=下界<=上界<=255，无初始化或其他别名');
+    }
+    if(op.tool==='library_placeholder_clear'){
+      if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)
+        throw new DomainError('conflict','LIBRARY_DISK_CHANGED','清除前磁盘版本变化，未派发IDE');
+      const prior=await this.store.operation(a.referenceOperationId),ref=prior?.response?.data as any;
+      const resident=s.sessionMode==='resident';
+      const current=resident
+        ? prior?.resident&&prior.project?.sessionId===s.sessionId&&ref?.residentVersion===s.residentVersion&&!ref.libraryPageError
+        : ref?.readOnlyEvidence?.unchanged===true&&ref.readOnlyEvidence.beforeDiskHash===a.expectedDiskHash&&ref.readOnlyEvidence.postExitDiskHash===a.expectedDiskHash;
+      try{
+        if(prior?.tool!=='library_inspect'||prior.status!=='succeeded'||prior.args.projectId!==a.projectId||prior.args.applicationId!==a.applicationId||
+          ref?.configurationVersion!==a.expectedReferenceVersion||ref?.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
+          ref?.diskHash!==a.expectedDiskHash||!current||resident&&!deliveredPlaceholderMatches(prior.response!,a))
+          throw Error('Current target-page evidence required');
+        clearTarget(ref,a,true,true);
+      }catch(e:any){throw new DomainError('conflict','PLACEHOLDER_CLEAR_REFERENCE_EVIDENCE',placeholderReferenceConflict+' '+e.message);}
+      return this.bridge(op,'clear_placeholder',s,{...a,maxReferences:prior!.args.maxReferences,...(resident?{expectedResidentVersion:s.residentVersion,referenceCaptureHash:ref.libraryCaptureHash}:{expectedSourceSnapshot:s.snapshot})});
     }
     if(op.tool==='library_reference_add'||op.tool==='library_placeholder_resolve'){
       if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)
@@ -1290,20 +1307,6 @@ export class EngineeringService {
     }
     if(a.expectedResidentVersion!==undefined)throw new DomainError('conflict','RESIDENT_MODE_REQUIRED','resident版本不能用于旧批处理');
     if(op.tool==='variable_edit')return this.variableEdit(op,s);
-    if(op.tool==='library_placeholder_clear'){
-      if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)
-        throw new DomainError('conflict','LIBRARY_DISK_CHANGED','清除前磁盘版本变化，未派发IDE');
-      const prior=await this.store.operation(a.referenceOperationId),ref=prior?.response?.data as any;
-      try{
-        if(prior?.tool!=='library_inspect'||prior.status!=='succeeded'||prior.args.projectId!==a.projectId||prior.args.applicationId!==a.applicationId||
-          ref?.configurationVersion!==a.expectedReferenceVersion||ref?.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
-          ref?.diskHash!==a.expectedDiskHash||ref?.readOnlyEvidence?.unchanged!==true||
-          ref?.readOnlyEvidence?.beforeDiskHash!==a.expectedDiskHash||ref?.readOnlyEvidence?.postExitDiskHash!==a.expectedDiskHash)
-          throw Error('Current target-page evidence required');
-        clearTarget(ref,a,true,true);
-      }catch(e:any){throw new DomainError('conflict','PLACEHOLDER_CLEAR_REFERENCE_EVIDENCE',placeholderReferenceConflict+' '+e.message);}
-      return this.bridge(op,'clear_placeholder',s,{...a,maxReferences:prior!.args.maxReferences,expectedSourceSnapshot:s.snapshot});
-    }
     if(['folder_create','object_move'].includes(op.tool)){
       if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)
         throw new DomainError('conflict','ORGANIZATION_DISK_CHANGED','结构写入前磁盘版本与登记/请求不一致，未派发IDE');

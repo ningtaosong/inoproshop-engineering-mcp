@@ -97,7 +97,7 @@ def start():
         def __init__(self):
             self.frame=None;self.sequence=0;self.first=None;self.directory=None;self.request=None
             self.ownership=OwnershipRecorder(core,intent,identity,self.evidence)
-            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=readers['direct_library_inventory'],catalog_reader=read_catalog,managed_reader=read_managed,placeholder_complete=readers['complete_placeholder_inventory'])
+            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=readers['direct_library_inventory'],catalog_reader=read_catalog,managed_reader=read_managed,placeholder_complete=readers['complete_placeholder_inventory'],clear_reader=readers['clear_reference_read'])
             self.session=core['ResidentSession'](self.adapter,lambda:core['file_hash'](intent['projectPath']),self.evidence,lambda:self.admission(self.request),self.authorize_save)
         def evidence(self,name,value):publish(os.path.join(self.directory,name),value)
         def observe_ownership(self,proof):self.ownership.observe(proof,self.adapter.handle,self.adapter.attempts)

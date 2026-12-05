@@ -123,6 +123,91 @@ class LibraryCases(unittest.TestCase):
         ref.set_redirection=redirect
         self.manager.references=[ref]
 
+    def setup_clear(self,effective=None):
+        self.setup_placeholder()
+        self.adapter.clear_reader=reader.clear_reference_read
+        self.adapter.task_replace_ide_version=lambda:'1.9.1.6'
+        item=type(self.manager)
+        logic=item(str(uuid.uuid4()),'Plc Logic',str(uuid.uuid4()),[self.app])
+        device=item(str(uuid.uuid4()),'AM610',c.DEVICE_TYPE,[logic])
+        device.is_device=True
+        self.ident=type('Identification',(object,),dict(type=4102,id='10f4 0002',version='3.5.11.11'))()
+        device.get_device_identification=lambda:self.ident
+        self.adapter.project.get_children=lambda recursive:[device]
+        ref=self.ref
+        ref.name='#CAA Mathematics';ref.placeholder_name='CAA Mathematics'
+        ref.default_resolution=reader.CLEAR_DEFAULT
+        ref.explicit=reader.CLEAR_OVERRIDE;ref.is_redirected=True
+        ref.effective_resolution=ref.explicit;ref.resolution_info='application override'
+        def clear(value):
+            self.assertIsNone(value)
+            self.writes+=1
+            ref.explicit=None;ref.is_redirected=False
+            ref.effective_resolution=effective;ref.resolution_info=u'设备解析'
+        ref.set_redirection=clear
+
+    def clear_request(self,**overrides):
+        page=self.call()['data'];inv=page['libraryInventory']
+        args=dict(applicationId=APP,projectId=inv['projectId'],targetKind='application',managerId=self.manager.guid,
+            maxReferences=2000,expectedDiskHash=self.disk,expectedResidentVersion=page['residentVersion'],
+            referenceCaptureHash=page['libraryCaptureHash'],expectedReferenceVersion=inv['configurationVersion'],
+            expectedPlaceholderVersion=inv['placeholderConfigurationVersion'],placeholderReferenceId=self.ref.id,
+            expectedExplicitRedirection=reader.CLEAR_OVERRIDE)
+        args.update(overrides);self.evidence.clear()
+        return self.session.handle(dict(command='clear_placeholder',operationId=str(uuid.uuid4()),requestId='native-clear',
+            directory='fixture',savePolicy='resident-confirmed-change-save-v1',initialDisk=dict(diskHash=self.disk),args=args))
+
+    def test_clear_retains_actual_native_resolution_and_rejects_fresh_repeat(self):
+        for value,kind in [(None,'native-null'),('','empty-text'),('None','literal-None'),('different device resolution','text')]:
+            self.setUp();self.setup_clear(value)
+            result=self.clear_request();self.assertEqual(result['status'],'succeeded',result)
+            d=result['data'];f=d['targetAfter']['rawFields']
+            self.assertIsNone(f['explicit_redirection']);self.assertIs(f['is_redirected'],False)
+            self.assertEqual(f['default_resolution'],reader.CLEAR_DEFAULT)
+            self.assertEqual(d['resolution']['effectiveResolution'],value);self.assertEqual(d['resolution']['valueState'],kind)
+            self.assertEqual(d['resolution']['loadedStatus'],'not-independently-verified')
+            self.assertFalse(d['reopened']);self.assertFalse(d['buildApplicable'])
+            self.assertEqual(self.evidence['save-read-first.json'],self.evidence['save-read-second.json'])
+            rejected=self.clear_request();self.assertEqual(rejected['status'],'conflict',rejected)
+            self.assertEqual((self.writes,self.saves),(1,1));self.assertNotIn('dispatch.json',self.evidence)
+
+    def test_clear_preconditions_reject_before_native_setter(self):
+        for fault in ('ide','device','default','effective','managed','system','qualified','optional','name','namespace','typed','version','disk'):
+            self.setUp();self.setup_clear();args={}
+            if fault=='ide':self.adapter.task_replace_ide_version=lambda:'1.9.2'
+            elif fault=='device':self.ident.id='other'
+            elif fault=='default':self.ref.default_resolution='other'
+            elif fault=='effective':self.ref.effective_resolution='other'
+            elif fault=='name':self.ref.name='#Other'
+            elif fault=='namespace':self.ref.namespace='X'
+            elif fault=='typed':self.ref.resolution_info=123
+            elif fault=='version':args['expectedPlaceholderVersion']='f'*64
+            elif fault=='disk':args['expectedDiskHash']='f'*64
+            else:setattr(self.ref,{'managed':'is_managed','system':'system_library','qualified':'qualified_only','optional':'optional'}[fault],True)
+            result=self.clear_request(**args);self.assertEqual(result['status'],'conflict',(fault,result))
+            self.assertNotIn('dispatch.json',self.evidence);self.assertEqual((self.writes,self.saves),(0,0))
+
+    def test_clear_preserves_partial_setter_and_rejects_unrelated_state_and_missing_save(self):
+        for fault in ('partial','source','override','disk','save','saved-default'):
+            self.setUp();self.setup_clear('device')
+            original=self.ref.set_redirection
+            def edit(value):
+                original(value)
+                if fault=='partial':raise RuntimeError('setter failed after modification')
+                if fault=='source':self.app.children[0].textual_implementation.text+=' changed'
+                if fault=='override':self.ref.explicit='None'
+                if fault=='disk':self.disk='c'*64
+            self.ref.set_redirection=edit
+            save=self.adapter.project.save
+            def storing():
+                save()
+                if fault=='save':raise RuntimeError('save failed after invocation')
+                if fault=='saved-default':self.ref.default_resolution='other'
+            self.adapter.project.save=storing
+            result=self.clear_request();self.assertEqual(result['status'],'unknown',(fault,result))
+            self.assertEqual((self.writes,self.saves),(1,int(fault in ('save','saved-default'))))
+            self.assertNotIn('save-receipt.json',self.evidence)
+
     def test_resolve_placeholder_saves_and_exact_override_is_noop(self):
         for old in (None,'old explicit'):
             self.setUp();self.setup_placeholder()

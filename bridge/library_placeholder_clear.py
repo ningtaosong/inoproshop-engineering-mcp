@@ -2,53 +2,6 @@
 """Fixed public application override clear. No resolution prediction or active load."""
 import copy
 
-CLEAR_DEFAULT = u'CAA Mathematics, 3.5.11.0 (CAA Technical Workgroup)'
-CLEAR_OVERRIDE = u'CAA Mathematics, 3.5.7.0 (CAA Technical Workgroup)'
-CLEAR_FIELDS = ('explicit_redirection', 'is_redirected', 'effective_resolution', 'resolution_info')
-
-
-def clear_require(condition, message):
-    if not condition:raise ValueError(message)
-
-
-def clear_target(inventory, args, redirected):
-    clear_require(complete_placeholder_inventory(inventory), 'Library enumeration/fields incomplete')
-    clear_require(len(inventory['managers']) == 1 and inventory['managers'][0]['managerId'] == args['managerId'], 'Manager identity/count changed')
-    ids=set();names=set()
-    for row in inventory['references']:
-        fields=row['rawFields'];identity=(row['managerId'], fields['id'])
-        clear_require(identity not in ids, 'Duplicate native reference identity');ids.add(identity)
-        if fields['is_placeholder']:
-            for key in ('placeholder_name','default_resolution','effective_resolution','resolution_info','explicit_redirection','resolver_guid'):
-                clear_require(key in fields and (fields[key] is None or isinstance(fields[key],basestring)), 'Missing/invalid placeholder field '+key)
-            clear_require(isinstance(fields.get('is_redirected'),bool), 'Missing native redirection flag')
-            clear_require(isinstance(fields['placeholder_name'],basestring) and fields['placeholder_name'], 'Missing placeholder name')
-            name=(row['managerId'],fields['placeholder_name'].lower())
-            clear_require(name not in names, 'Ambiguous placeholder name');names.add(name)
-    matches=[r for r in inventory['references'] if r['managerId']==args['managerId'] and r['rawFields']['id']==args['placeholderReferenceId']]
-    clear_require(len(matches)==1, 'Placeholder native identity not unique')
-    row=matches[0];f=row['rawFields']
-    clear_require(f['is_placeholder'] is True and f['is_managed'] is False and f['system_library'] is False and
-        f['optional'] is False and f['qualified_only'] is False and f['placeholder_name']==u'CAA Mathematics' and
-        f['name']==u'#CAA Mathematics' and f['namespace']==u'MATH' and f['default_resolution']==CLEAR_DEFAULT,
-        'Outside tested ordinary CAA Mathematics combination')
-    if redirected:
-        clear_require(args['expectedExplicitRedirection']==CLEAR_OVERRIDE and f['explicit_redirection']==CLEAR_OVERRIDE and
-            f['is_redirected'] is True and f['effective_resolution']==CLEAR_OVERRIDE, 'Explicit application override absent/changed')
-    else:
-        clear_require(f['explicit_redirection'] is None and f['is_redirected'] is False, 'Clear not confirmed as native null/false')
-    return row
-
-
-def clear_resolution(row):
-    f=row['rawFields'];value=f['effective_resolution']
-    clear_require(value is None or isinstance(value,basestring), 'Effective resolution has invalid native type')
-    state='native-null' if value is None else 'empty-text' if value==u'' else 'literal-None' if value==u'None' else 'text'
-    return dict(status='native-unresolved' if state!='text' else 'native-resolution-reported',
-        effectiveResolution=value,resolutionInfo=f['resolution_info'],resolverGuid=f['resolver_guid'],valueState=state,
-        source='native effective_resolution / resolution_info / resolver_guid',loadedStatus='not-independently-verified')
-
-
 def clear_inventory_projection(inventory, target):
     value=copy.deepcopy(inventory)
     # Rewrite only the four authorized values in a comparison copy. All other,
@@ -91,17 +44,7 @@ def clear_capture(project,args):
     clear_require(controller==dict(type=4102,id='10f4 0002',version='3.5.11.11'),'Unsupported AM610 description')
     # Original inspection exposes native strings. Recheck types before conversion
     # on this write path; do not change the existing read/resolve contracts.
-    native=list(managers[0].references)
-    clear_require(len(native)==len(inventory['references']),'Native reference enumeration changed during read')
-    for ref,row in zip(native,inventory['references']):
-        f=row['rawFields'];clear_require(text(ref.id)==f['id'],'Native reference identity changed')
-        keys=('name','namespace')+ (('placeholder_name','default_resolution','effective_resolution','resolution_info') if ref.is_placeholder else ())
-        for key in keys:
-            val=getattr(ref,key)
-            clear_require((val is None or isinstance(val,basestring)) and val==f[key], 'Native string type/value changed: '+key)
-        if ref.is_placeholder:
-            val=ref.get_redirection()
-            clear_require((val is None or isinstance(val,basestring)) and val==f['explicit_redirection'],'Native override type/value changed')
+    native=clear_native_rows(managers[0],inventory,text)
     source=[];tasks={};identities=set()
     for obj,names,app_id in rows:
         identity=text(obj.guid).lower()
