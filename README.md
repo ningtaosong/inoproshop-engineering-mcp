@@ -4,7 +4,9 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.64.0 候选版，共 38 项工具。在常驻工程中，`library_placeholder_resolve` 可为当前 Application 已有的普通、非系统、非托管库占位符设置应用级显式覆盖。先用 `library_inspect` 翻到包含目标引用的页，再用 `library_catalog` 核准已安装的目标版本。实际设置后自动保存一次，工程保持打开。两份 AM610 工程均已将 `#CAA Mathematics` 从 3.5.7.0 切换至 3.5.11.0。直接 MCP 刷新查询后再次指定相同显式覆盖，设置和保存次数均为零。[占位符覆盖与两端验收](docs/resident-library-placeholder-resolve-0640.md)
+main 当前为 0.65.0 候选版，共 38 项工具。常驻工程可用 `library_placeholder_clear` 清除已验 AM610 组合中 `#CAA Mathematics` 的应用级显式覆盖。两份独立工程各清除一次原有的 3.5.7.0 显式覆盖，自动保存一次，并保持打开供读回和显式编译。IDE 在这两次验收中均报告有效解析为 3.5.11.0，来源为“设备解析”。[清除条件与两端验收](docs/resident-library-placeholder-clear-0650.md)
+
+在常驻工程中，`library_placeholder_resolve` 可为当前 Application 已有的普通、非系统、非托管库占位符设置应用级显式覆盖。先用 `library_inspect` 翻到包含目标引用的页，再用 `library_catalog` 核准已安装的目标版本。实际设置后自动保存一次，工程保持打开。两份 AM610 工程均已将 `#CAA Mathematics` 从 3.5.7.0 切换至 3.5.11.0。直接 MCP 刷新查询后再次指定相同显式覆盖，设置和保存次数均为零。[占位符覆盖与两端验收](docs/resident-library-placeholder-resolve-0640.md)
 
 在常驻工程中，可用 `library_reference_add` 将本机已安装库的指定版本添加为当前 Application 的直接引用。添加后自动保存到原路径一次，工程保持打开。重新查询后确认已有完全相同的引用时，重复请求的添加和保存次数均为零。[添加直接引用与两端验收](docs/resident-library-reference-add-0630.md)
 

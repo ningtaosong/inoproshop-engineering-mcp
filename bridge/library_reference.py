@@ -187,6 +187,77 @@ def complete_placeholder_inventory(inventory):
             return False
     return True
 
+try:clear_string=basestring
+except NameError:clear_string=str
+
+CLEAR_DEFAULT = u'CAA Mathematics, 3.5.11.0 (CAA Technical Workgroup)'
+CLEAR_OVERRIDE = u'CAA Mathematics, 3.5.7.0 (CAA Technical Workgroup)'
+CLEAR_FIELDS = ('explicit_redirection', 'is_redirected', 'effective_resolution', 'resolution_info')
+
+
+def clear_require(condition, message):
+    if not condition:raise ValueError(message)
+
+
+def clear_target(inventory, args, redirected,require=clear_require):
+    require(complete_placeholder_inventory(inventory), 'Library enumeration/fields incomplete')
+    require(len(inventory['managers']) == 1 and inventory['managers'][0]['managerId'] == args['managerId'], 'Manager identity/count changed')
+    ids=set();names=set()
+    for row in inventory['references']:
+        fields=row['rawFields'];identity=(row['managerId'], fields['id'])
+        require(identity not in ids, 'Duplicate native reference identity');ids.add(identity)
+        if fields['is_placeholder']:
+            for key in ('placeholder_name','default_resolution','effective_resolution','resolution_info','explicit_redirection','resolver_guid'):
+                require(key in fields and (fields[key] is None or isinstance(fields[key],clear_string)), 'Missing/invalid placeholder field '+key)
+            require(isinstance(fields.get('is_redirected'),bool), 'Missing native redirection flag')
+            require(isinstance(fields['placeholder_name'],clear_string) and fields['placeholder_name'], 'Missing placeholder name')
+            name=(row['managerId'],fields['placeholder_name'].lower())
+            require(name not in names, 'Ambiguous placeholder name');names.add(name)
+    matches=[r for r in inventory['references'] if r['managerId']==args['managerId'] and r['rawFields']['id']==args['placeholderReferenceId']]
+    require(len(matches)==1, 'Placeholder native identity not unique')
+    row=matches[0];f=row['rawFields']
+    require(f['is_placeholder'] is True and f['is_managed'] is False and f['system_library'] is False and
+        f['optional'] is False and f['qualified_only'] is False and f['placeholder_name']==u'CAA Mathematics' and
+        f['name']==u'#CAA Mathematics' and f['namespace']==u'MATH' and f['default_resolution']==CLEAR_DEFAULT,
+        'Outside tested ordinary CAA Mathematics combination')
+    if redirected:
+        require(args['expectedExplicitRedirection']==CLEAR_OVERRIDE and f['explicit_redirection']==CLEAR_OVERRIDE and
+            f['is_redirected'] is True and f['effective_resolution']==CLEAR_OVERRIDE, 'Explicit application override absent/changed')
+    else:
+        require(f['explicit_redirection'] is None and f['is_redirected'] is False, 'Clear not confirmed as native null/false')
+    return row
+
+
+def clear_resolution(row):
+    f=row['rawFields'];value=f['effective_resolution']
+    clear_require(value is None or isinstance(value,clear_string), 'Effective resolution has invalid native type')
+    state='native-null' if value is None else 'empty-text' if value==u'' else 'literal-None' if value==u'None' else 'text'
+    return dict(status='native-unresolved' if state!='text' else 'native-resolution-reported',
+        effectiveResolution=value,resolutionInfo=f['resolution_info'],resolverGuid=f['resolver_guid'],valueState=state,
+        source='native effective_resolution / resolution_info / resolver_guid',loadedStatus='not-independently-verified')
+
+
+def clear_native_rows(manager,inventory,text,require=clear_require):
+    native=list(manager.references)
+    require(len(native)==len(inventory['references']),'Native reference enumeration changed during read')
+    for ref,row in zip(native,inventory['references']):
+        f=row['rawFields'];require(text(ref.id)==f['id'],'Native reference identity changed')
+        keys=('name','namespace')+ (('placeholder_name','default_resolution','effective_resolution','resolution_info') if ref.is_placeholder else ())
+        for key in keys:
+            val=getattr(ref,key)
+            require((val is None or isinstance(val,clear_string)) and val==f[key], 'Native string type/value changed: '+key)
+        if ref.is_placeholder:
+            val=ref.get_redirection()
+            require((val is None or isinstance(val,clear_string)) and val==f['explicit_redirection'],'Native override type/value changed')
+    return native
+
+def clear_reference_read(manager,inventory,args,redirected,text,rejection):
+    def require(condition,message):
+        if not condition:raise rejection(message)
+    rows=clear_native_rows(manager,inventory,text,require)
+    target=clear_target(inventory,args,redirected,require)
+    return target,clear_resolution(target),rows[target['order']]
+
 def unresolved_native_resolution(value):
     # InoProShop 1.9.1.6 reports an unresolved placeholder as the literal
     # native string "None"; it is not an application override or a library.

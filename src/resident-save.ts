@@ -21,10 +21,10 @@ export async function verifyWrittenState(request:any,directory:string,resultData
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  let expected=structuredClone(deps),action:string,insertion:any;
- if(request.command==='add_library'||request.command==='resolve_placeholder'){
+ if(request.command==='add_library'||request.command==='resolve_placeholder'||request.command==='clear_placeholder'){
   if(!equal(pre,before))throw Error('Direct library write baseline changed before dispatch');
   await verifyLibraryChange(request,before,after,directory,resultData,true);
-  expected=residentDependencies(after.state);action=request.command==='add_library'?'add-library':'resolve-placeholder';
+  expected=residentDependencies(after.state);action=request.command==='add_library'?'add-library':request.command==='clear_placeholder'?'clear-placeholder':'resolve-placeholder';
  }else if(request.command==='task_create'||request.command==='task_call_append'||request.command==='task_call_replace'){
   if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state))throw Error('Task binding preconditions differ');
   const binding=await verifyTaskBinding(before.state,after.state,a,directory,request.command);
@@ -137,8 +137,8 @@ export async function verifyAutomaticSave(request:any,data:any,directory:string)
   !equal(returned,{requestHash:residentHash(request),callHash:residentHash(call),returned:true}))throw Error('Public save dispatch/return evidence differs');
  const stateView=buildStateView(written);
  const taskBinding=request.command==='task_create'||request.command==='task_call_append'||request.command==='task_call_replace';
- const library=request.command==='add_library'||request.command==='resolve_placeholder';
- const libraryEvidence=library?await readJson(path.join(directory,request.command==='add_library'?'library-added.json':'library-resolved.json')):undefined;
+ const library=request.command==='add_library'||request.command==='resolve_placeholder'||request.command==='clear_placeholder';
+ const libraryEvidence=library?await readJson(path.join(directory,request.command==='add_library'?'library-added.json':request.command==='clear_placeholder'?'library-cleared.json':'library-resolved.json')):undefined;
  const taskContext=taskBinding?await readJson(path.join(directory,'task-context.json')):undefined;
  for(const value of [first,second]) {
   if(value?.dirtyBefore!==false||value?.dirtyAfter!==false||typeof value.diskHash!=='string'||!/^[0-9a-f]{64}$/.test(value.diskHash)||value.diskHash===request.diskHash||!equal(buildStateView(value.state),stateView))throw Error('Saved current readback/dirty/file evidence differs');

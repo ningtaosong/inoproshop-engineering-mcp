@@ -136,16 +136,17 @@ def validate_owned_projects(proof,path,handle):
 
 class NativeProjectAdapter(object):
     """Only public open/get_children/text getters/text.replace; no business helper auto-save."""
-    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None,catalog_reader=None,managed_reader=None,placeholder_complete=None):
+    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None,catalog_reader=None,managed_reader=None,placeholder_complete=None,clear_reader=None):
         self.projects=projects;self.path=path;self.same_reference=same_reference
         self.thread_id=thread_id;self.thread=None;self.project=None;self.target=None;self.handle=None
-        self.observe_ownership=observe_ownership;self.last_ownership=None
+        self.observe_ownership=observe_ownership;self.last_ownership=None;self.ownership_record=None
         self.attempts=dict(open=0,replace=0,read=0,build=0)
         self.system=system
         self.library_reader=library_reader
         self.catalog_reader=catalog_reader
         self.managed_reader=managed_reader
         self.placeholder_complete=placeholder_complete
+        self.clear_reader=clear_reader
 
     def _owned(self):
         current=self.thread_id()
@@ -178,7 +179,7 @@ class NativeProjectAdapter(object):
             try:validate_owned_projects(proof,self.path,self.handle)
             except Exception as error:validation_error=error
         try:
-            if self.observe_ownership:self.observe_ownership(proof)
+            if self.observe_ownership:self.ownership_record=self.observe_ownership(proof)
         except Exception as error:
             if native_errors or validation_error is not None:
                 self.last_ownership['publicationError']=dict(type=type(error).__name__,message=text_type(error),traceback=traceback.format_exc())
@@ -266,6 +267,25 @@ class NativeProjectAdapter(object):
             return dict(inventory=inventory)
         manager=self.objects[args['managerId']]
         return dict(inventory=inventory,managed=self.managed_reader(manager,inventory,row))
+
+    def clear_evidence(self,state,args,disk,redirected):
+        nodes=state['nodes'];aid=args['applicationId'];mid=args['managerId']
+        manager=self.objects[mid];app=nodes[aid];logic=nodes.get(app['parentId'])
+        device=nodes.get(logic['parentId']) if logic else None
+        if (aid not in state['applications'] or nodes[mid]['parentId']!=aid or not device or device['nativeTypeId']!=DEVICE_TYPE or
+            logic['path']!=device['path']+['Plc Logic'] or app['path'][:-1]!=logic['path'] or
+            not self.objects[device['objectId']].is_device or not manager.is_libman or
+            sum(1 for n in nodes.values() if n['nativeTypeId']==DEVICE_TYPE and n['path']==device['path'])!=1):
+            raise Rejection('Clear requires the Application root manager of the AM610')
+        ident=self.objects[device['objectId']].get_device_identification()
+        controller=dict(type=int(ident.type),id=text_type(ident.id),version=text_type(ident.version))
+        version=self.task_replace_ide_version()
+        if version!='1.9.1.6' or controller!=dict(type=4102,id='10f4 0002',version='3.5.11.11'):
+            raise Rejection('Unsupported IDE or AM610 description for clear')
+        inventory=self.libraries(state,args,disk)
+        target,resolution,ref=self.clear_reader(manager,inventory,args,redirected,text_type,Rejection)
+        return dict(inventory=inventory,target=target,resolution=resolution,
+                    context=dict(ideVersion=version,controller=controller,deviceId=device['objectId'])),ref
 
     def native_placeholder(self,args):
         self._owned()
@@ -1368,6 +1388,53 @@ def placeholder_opened_before(before,after,plan,row):
     kept=dict(opened);del kept[key]
     return kept
 
+def clear_library_handles(before,after,previous,cleared):
+    opened=before['openedProjects'];remaining=after['openedProjects']
+    removed=set(opened)-set(remaining);added=set(remaining)-set(opened)
+    if (len(removed)!=1 or len(added)!=1 or previous['explicit_redirection']!=previous['effective_resolution'] or
+            cleared['effective_resolution']!=previous['default_resolution'] or cleared['resolution_info']!=u'设备解析'):
+        raise ValueError('Unexpected library handle change during placeholder clear')
+    old_key=removed.pop();new_key=added.pop()
+    kept=dict(opened);del kept[old_key];kept[new_key]=remaining[new_key]
+    if kept!=remaining:raise ValueError('Other open project changed during placeholder clear')
+    for projects,key in ((opened,old_key),(remaining,new_key)):
+        h=projects[key];file=h['path']
+        if (not os.path.isabs(file) or str(h['handle'])!=key or h['primary'] is not False or h['library'] is not True or
+                h!=dict(handle=int(key),path=file,primary=False,library=True) or
+                sum(1 for p in projects.values() if normalized_path(p['path'])==normalized_path(file))!=1):
+            raise ValueError('Clear requires a unique ordinary library handle')
+    if normalized_path(opened[old_key]['path'])==normalized_path(remaining[new_key]['path']):
+        raise ValueError('Clear did not switch library files')
+    return opened[old_key]['path'],remaining[new_key]['path']
+
+def verify_clear_catalog(catalog,paths,previous,cleared):
+    if not catalog['enumerationComplete'] or catalog['failures'] or catalog['total']!=len(catalog['entries']):
+        raise ValueError('Incomplete installed catalog during placeholder clear')
+    for file,display,version in zip(paths,(previous['explicit_redirection'],cleared['effective_resolution']),('3.5.7.0','3.5.11.0')):
+        rows=[r for r in catalog['entries'] if r['displayName']==display]
+        by_file=[r for r in catalog['entries'] if os.path.isabs(r['repositoryFile']) and normalized_path(r['repositoryFile'])==normalized_path(file)]
+        if len(rows)!=1 or rows!=by_file:raise ValueError('Clear library display name and file are not uniquely bound')
+        row=rows[0]
+        fields=[row[k] for k in ('displayName','company','title','version','defaultNamespace','repositoryFile')]
+        if fields[1:5]!=['CAA Technical Workgroup','CAA Mathematics',version,'MATH'] or digest(fields)!=row['identity']:
+            raise ValueError('Clear installed library identity differs')
+
+def cleared_placeholder_state(before,after,plan,current,oid):
+    original=plan['references'];target=plan['target'];cleared=current['target']
+    fields=dict(target['rawFields'])
+    for key in ('explicit_redirection','is_redirected','effective_resolution','resolution_info'):
+        fields[key]=cleared['rawFields'][key]
+    refs=list(original['inventory']['references'])
+    refs[target['index']]=dict(target,rawFields=fields,resolutionStatus=cleared['resolutionStatus'])
+    manager=dict(before['nodes'][oid]);direct=list(manager['directLibraries']);direct[target['order']]=fields;manager['directLibraries']=direct
+    nodes=dict(before['nodes']);nodes[oid]=manager
+    inventory=current['inventory']
+    expected_inventory=dict(original['inventory'],references=refs,configurationVersion=inventory['configurationVersion'],
+                            placeholderConfigurationVersion=inventory['placeholderConfigurationVersion'])
+    if current['context']!=original['context'] or inventory!=expected_inventory or after!=dict(before,nodes=nodes):
+        raise ValueError('Other project state changed during placeholder clear')
+    return cleared
+
 def resolved_placeholder_state(before,after,plan,current,row,oid):
     target=plan['target'];old=plan['references']['inventory'];new=current['inventory'];index=target['index']
     resolved=new['references'][index]
@@ -1424,7 +1491,14 @@ class ResidentSession(object):
         if before!=after or disk!=observed_disk:raise Conflict('Project changed during installed catalog inspection')
         data['catalogInventory']=inventory
 
-    def library_plan(self,state,args,disk,resolving):
+    def library_plan(self,state,args,disk,command):
+        if command=='clear_placeholder':
+            refs,ref=self.adapter.clear_evidence(state,args,disk,True)
+            inv=refs['inventory']
+            if (args['expectedReferenceVersion']!=inv['configurationVersion'] or args['expectedPlaceholderVersion']!=inv['placeholderConfigurationVersion'] or
+                args['referenceCaptureHash']!=digest(inv)):raise Rejection('Clear reference evidence differs from the queried version')
+            return dict(references=refs,target=refs['target']),ref,None,None
+        resolving=command=='resolve_placeholder'
         catalog,native=self.adapter.catalog_reader(True)
         if catalog['enumerationComplete'] is not True or catalog['catalogVersion']!=args['expectedCatalogVersion']:
             raise Rejection('Installed catalog incomplete or version changed')
@@ -1446,6 +1520,26 @@ class ResidentSession(object):
         if exact is None and len(inventory['references'])>=min(args['maxReferences'],2000):
             raise Rejection('Current enumeration limit cannot cover the added reference')
         return dict(catalog=catalog,references=refs),native[ident][0],row,exact
+
+    def edited_library_evidence(self,state,args,disk,row,command):
+        if command=='clear_placeholder':return self.adapter.clear_evidence(state,args,disk,False)[0]
+        return self.adapter.library_references(state,args,disk,row,command=='resolve_placeholder')
+
+    def verify_cleared(self,request,before,after,disk,plan,current,data):
+        if before['openedProjects']!=after['openedProjects']:
+            previous=plan['target']['rawFields'];cleared=current['target']['rawFields']
+            paths=clear_library_handles(before,after,previous,cleared)
+            catalog=self.adapter.catalog_reader()
+            state=self.adapter.snapshot()
+            proof=dict(requestHash=digest(request),catalog=catalog,ownershipRecord=self.adapter.ownership_record,
+                       state=state,diskHash=self.disk_hash())
+            self.publish('clear-handle-read.json',proof)
+            if not proof['ownershipRecord'] or state!=after or proof['diskHash']!=disk:
+                raise ValueError('Project changed or ownership unconfirmed during clear catalog read')
+            verify_clear_catalog(catalog,paths,previous,cleared)
+            data['clearHandleReadHash']=digest(proof)
+            before=dict(before,openedProjects=state['openedProjects'])
+        return cleared_placeholder_state(before,after,plan,current,request['args']['managerId'])
 
     def read_structure_page(self,request,before,args,disk,data):
         image=digest([before,disk])
@@ -1480,7 +1574,8 @@ class ResidentSession(object):
             organizing=command in ('create_folder','move_object');moving=command=='move_object'
             task_update=command=='task_update';task_create=command=='task_create';task_binding=command in ('task_create','task_call_append','task_call_replace');task_write=task_update or task_binding
             resolving=command=='resolve_placeholder'
-            library=command=='add_library' or resolving
+            clearing=command=='clear_placeholder'
+            library=command=='add_library' or resolving or clearing
             if not organizing and not task_write and not library and command not in ('inspect','list','read','structure','libraries','catalog','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
@@ -1525,13 +1620,13 @@ class ResidentSession(object):
                 if library:
                     if args['expectedDiskHash']!=disk:raise Rejection('Direct library disk version differs')
                     self.adapter.method_file_writable()
-                    plan,native_lib,row,existing=self.library_plan(before,args,disk,resolving)
+                    plan,native_lib,row,existing=self.library_plan(before,args,disk,command)
                     self.adapter.method_permission(args['managerId'])
                     self.publish('library-plan.json',plan)
                     inventory=plan['references']['inventory']
-                    data.update(projectId=args['projectId'],managerId=args['managerId'],installedIdentity=row['identity'],
-                        installed=row,catalogVersion=args['expectedCatalogVersion'],before=inventory,beforeReferenceVersion=inventory['configurationVersion'])
-                    if resolving:
+                    data.update(projectId=args['projectId'],managerId=args['managerId'],before=inventory,beforeReferenceVersion=inventory['configurationVersion'])
+                    if not clearing:data.update(installedIdentity=row['identity'],installed=row,catalogVersion=args['expectedCatalogVersion'])
+                    if resolving or clearing:
                         data.update(targetBefore=plan['target'],placeholderReferenceId=args['placeholderReferenceId'],
                                     beforePlaceholderVersion=inventory['placeholderConfigurationVersion'])
                 elif task_binding:
@@ -1614,11 +1709,11 @@ class ResidentSession(object):
                 if dependencies(again)!=deps or ((library or task_write or organizing or creating or method_edit or accessor_edit or folder_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
                 if task_binding and self.adapter.task_factory_context(again,args)!=context:raise Rejection('Task factory context changed before dispatch')
                 if library:
-                    fresh,native_lib,row,existing=self.library_plan(again,args,disk,resolving)
+                    fresh,native_lib,row,existing=self.library_plan(again,args,disk,command)
                     self.publish('library-predispatch.json',fresh)
                     if fresh!=plan:raise Rejection('Direct library plan changed before dispatch')
                     self.adapter.method_permission(args['managerId'])
-                    if resolving and existing is None and (self.adapter.snapshot()!=before or self.disk_hash()!=disk):
+                    if (resolving or clearing) and existing is None and (self.adapter.snapshot()!=before or self.disk_hash()!=disk):
                         raise Conflict('Project changed during final placeholder plan')
                 if (library and existing is not None) or (task_update and not changes) or (moving and args['sourceParentId']==args['targetParentId']) or (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
                     if library:
@@ -1636,7 +1731,7 @@ class ResidentSession(object):
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action=args['action'] if command=='set_initializer' else {'add_library':'add-library','resolve_placeholder':'resolve-placeholder','task_create':'create-task','task_call_append':'append-task-call','task_call_replace':'replace-task-call','task_update':'update-task-config','create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
+                    action=args['action'] if command=='set_initializer' else {'add_library':'add-library','resolve_placeholder':'resolve-placeholder','clear_placeholder':'clear-placeholder','task_create':'create-task','task_call_append':'append-task-call','task_call_replace':'replace-task-call','task_update':'update-task-config','create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     elif command=='change':expected['nodes'][args['objectId']].update(implementation=args['implementation'],declaration=args['declaration'])
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
@@ -1646,7 +1741,8 @@ class ResidentSession(object):
                     if self.disk_hash()!=disk:raise Conflict('Disk changed at final dispatch gate')
                     dispatched=True;phase=action
                     is_pou=command=='create_pou';is_method=command=='create_method'
-                    if resolving:
+                    if clearing:native_lib.set_redirection(None)
+                    elif resolving:
                         native_lib.set_redirection(row['displayName'])
                     elif library:
                         self.adapter.add_library(args['managerId'],native_lib)
@@ -1753,8 +1849,11 @@ class ResidentSession(object):
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
                     if library:
-                        current_refs=self.adapter.library_references(after,args,disk,row,resolving)
-                        if resolving:
+                        current_refs=self.edited_library_evidence(after,args,disk,row,command)
+                        if clearing:
+                            self.publish('library-cleared.json',current_refs)
+                            changed_ref=self.verify_cleared(request,before,after,disk,plan,current_refs,data)
+                        elif resolving:
                             self.publish('library-resolved.json',current_refs)
                             changed_ref=resolved_placeholder_state(before,after,plan,current_refs,row,args['managerId'])
                         else:
@@ -1791,9 +1890,9 @@ class ResidentSession(object):
                     # Last public snapshot and lease check before invoking the synchronous save.
                     current=self.adapter.snapshot()
                     if build_state_view(current)!=build_state_view(after) or (task_write or library) and current!=after or self.disk_hash()!=disk:raise Conflict('State changed at final save gate')
-                    if library and self.adapter.library_references(current,args,disk,row,resolving)!=current_refs:
+                    if library and self.edited_library_evidence(current,args,disk,row,command)!=current_refs:
                         raise Conflict('Library evidence changed before save')
-                    if resolving and (self.adapter.snapshot()!=after or self.disk_hash()!=disk):
+                    if (resolving or clearing) and (self.adapter.snapshot()!=after or self.disk_hash()!=disk):
                         raise Conflict('Project changed during final placeholder read before save')
                     self.admission()
                     call=dict(requestHash=digest(request),authorizationHash=digest(authorization),projectHandle=after['projectHandle'],projectPath=after['projectPath'],method='ScriptProject.save',attempt=1)
@@ -1805,8 +1904,8 @@ class ResidentSession(object):
                     reads=[]
                     for label in ('first','second'):
                         read=self.adapter.saved_snapshot();read['diskHash']=self.disk_hash()
-                        if library:read['libraryEvidence']=self.adapter.library_references(read['state'],args,read['diskHash'],row,resolving)
-                        if resolving and (self.adapter.snapshot()!=read['state'] or self.disk_hash()!=read['diskHash']):
+                        if library:read['libraryEvidence']=self.edited_library_evidence(read['state'],args,read['diskHash'],row,command)
+                        if (resolving or clearing) and (self.adapter.snapshot()!=read['state'] or self.disk_hash()!=read['diskHash']):
                             raise Conflict('Saved state changed during placeholder readback')
                         if task_binding:read['taskContext']=self.adapter.task_factory_context(read['state'],args)
                         self.publish('save-read-'+label+'.json',read);reads.append(read)
@@ -1827,7 +1926,9 @@ class ResidentSession(object):
                     if library:
                         saved_inventory=second['libraryEvidence']['inventory']
                         result_object=dict(changed=True,noOp=False,after=saved_inventory,referenceVersion=saved_inventory['configurationVersion'])
-                        if resolving:result_object.update(targetAfter=changed_ref,placeholderVersion=saved_inventory['placeholderConfigurationVersion'])
+                        if clearing:result_object.update(cleared=True,buildApplicable=False,resolution=second['libraryEvidence']['resolution'],
+                            targetImmediate=changed_ref,targetAfter=second['libraryEvidence']['target'],placeholderVersion=saved_inventory['placeholderConfigurationVersion'])
+                        elif resolving:result_object.update(targetAfter=changed_ref,placeholderVersion=saved_inventory['placeholderConfigurationVersion'])
                         else:result_object['addedReference']=changed_ref
                     elif task_write:
                         result_object=saved_task_version(second['state'],args,task_order)

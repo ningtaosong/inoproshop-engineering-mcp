@@ -6,22 +6,32 @@ import type {Reply} from './contracts.js';
 // the complete reply. Only the newly introduced clear result has this shape.
 export function placeholderClearDelivery(source:Reply,dataDir:string):Reply {
   const d=source.data as any;
-  if(source.status!=='succeeded'||d?.cleared!==true||!d.before?.nativeScope||!d.immediate||!d.after)return source;
+  if(source.status!=='succeeded'||d?.cleared!==true)return source;
+  const resident=d.sessionMode==='resident';
+  if(!resident&&(!d.before?.nativeScope||!d.immediate||!d.after))return source;
   const result:any={};
   for(const key of ['projectId','applicationId','managerId','placeholderReferenceId','changed','cleared','reopened','buildApplicable',
     'beforePlaceholderVersion','placeholderVersion','checkpoint','snapshot','diskHash','workerDiskHash','postExitDiskHashObserved',
     'persistedToProject','persistedToWorkingCopy','editMode','targetBefore','targetImmediate','targetAfter','resolution'])
     if(Object.hasOwn(d,key))result[key]=d[key];
-  result.projectPath=d.projectPath??d.before.library.projectPath;
-  result.nativeScope=d.before.nativeScope;
-  result.configurationVersion=d.after.library.configurationVersion;
-  result.preservation={verified:true,referenceCount:d.after.library.references.length,
-    sourceObjectCount:d.after.sources.length,applicationTaskInventoryCount:Object.keys(d.after.tasks).length,
-    scope:'Complete captured native evidence verified by bridge and service; full inventories/source text not delivered here'};
+  if(resident){
+    for(const key of ['sessionMode','residentVersion','closed','saved','saveCalls','compileCalls','referenceVersion','beforeReferenceVersion','noOp'])
+      result[key]=d[key];
+    result.projectPath=d.projectPath;
+    result.configurationVersion=d.referenceVersion;
+    result.preservation={verified:true,referenceCount:d.after.references.length};
+  }else{
+    result.projectPath=d.projectPath??d.before.library.projectPath;
+    result.nativeScope=d.before.nativeScope;
+    result.configurationVersion=d.after.library.configurationVersion;
+    result.preservation={verified:true,referenceCount:d.after.library.references.length,
+      sourceObjectCount:d.after.sources.length,applicationTaskInventoryCount:Object.keys(d.after.tasks).length,
+      scope:'Complete captured native evidence verified by bridge and service; full inventories/source text not delivered here'};
+  }
   result.evidence={operationRecord:path.join(dataDir,'operations',source.operationId!+'.json'),
     ipcDirectory:path.join(dataDir,'ipc',source.operationId!),completeReplySha256:digest(JSON.stringify(source))};
   result.delivery={kind:'placeholder-clear-summary-v1',fullEvidenceRetained:true,maxReplyBytes:16000,
-    omitted:['before','immediate','after'],guidance:'Actual target/versions only; full source, library and task snapshots remain in operation/IPC evidence. Repeated request and operation_status return the same summary.'};
+    omitted:resident?['before','after']:['before','immediate','after'],guidance:'Actual target/versions only; full source, library and task snapshots remain in operation/IPC evidence. Repeated request and operation_status return the same summary.'};
   let output={...source,data:result};
   if(Buffer.byteLength(JSON.stringify(output),'utf8')>16000){
     // Exceptional native metadata must not become a false null or empty value.
