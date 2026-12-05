@@ -1,10 +1,10 @@
 # InoProShop MCP 后续开发计划
 
-0.60.0 功能分支已在两份独立 AM610 工程验证常驻 `task_call_replace`。MainTask 三条调用中仅替换第 2 条，原中文备注及两侧调用顺序保持，两端各保存一次并显式编译通过。DSH 有 17 次状态查询偏离提示规定的参数形式。当前日常入口仍为 0.59.0。[范围、实际工程结果与此前停止记录](docs/resident-task-call-replace-0600.md)
+0.60.0 已合入 main，并在两份独立 AM610 工程验证常驻 `task_call_replace`。MainTask 三条调用中仅替换第 2 条，原中文备注及两侧调用顺序保持，两端各保存一次并显式编译通过。DSH 有 17 次状态查询偏离提示规定的参数形式。当前 DSH 日常 CLI 已验证固定版 `0.60.0-910804607861`，保留 0.59.0 回退。下一项为常驻库管理，先做所需查询。[范围、实际工程结果与此前停止记录](docs/resident-task-call-replace-0600.md)
 
 ## 项目执行与独立复核约定（2026-11-30）
 
-main 已合入 0.59.0 候选版，两份独立 AM610 工程已验证常驻 `task_call_append`。两端分别在已有周期任务末尾追加一个根级 ST PROGRAM，保留首调用和备注，各自动保存一次、显式内存编译一次并正常退出。首次测试工程的追加在内存中发生后未能核准，原 `unknown`、恢复文件及对该工程的限制继续保留。DSH 的 24 次状态查询中有 9 次使用了提示未指定的 `requestId`。DSH 日常 CLI 已验证固定版 `D:/InoPro-Fixed/0.59.0-7c4c51ea75ce`，0.58.0 可回退。下一项为常驻 `task_call_replace`。[追加范围、两端工程和异常记录](docs/resident-task-call-append-0590.md)
+0.59.0 合入 main 时，两份独立 AM610 工程已验证常驻 `task_call_append`。两端分别在已有周期任务末尾追加一个根级 ST PROGRAM，保留首调用和备注，各自动保存一次、显式内存编译一次并正常退出。首次测试工程的追加在内存中发生后未能核准，原 `unknown`、恢复文件及对该工程的限制继续保留。DSH 的 24 次状态查询中有 9 次使用了提示未指定的 `requestId`。DSH 日常 CLI 已验证固定版 `D:/InoPro-Fixed/0.59.0-7c4c51ea75ce`，当时的回退版为 0.58.0，后续安排为常驻 `task_call_replace`。[追加范围、两端工程和异常记录](docs/resident-task-call-append-0590.md)
 
 0.58.0 合入 main 时，DSH 日常 CLI 已通过固定入口 `D:/InoPro-Fixed/0.58.0-01f1950006b8` 验收，当时的回退版为 0.57.0，后续安排为常驻 `task_call_append`。两份独立 AM610 工程已验证常驻 `task_create`。直接 MCP 创建 50 毫秒周期任务，DSH CLI 创建 40 毫秒周期任务，两端均核对唯一首调用、原任务配置和 PROGRAM 源码，各保存一次、显式内存编译一次并正常退出。DSH 的 16 次状态查询中有 5 次额外传了 `reconcile:false`。首次打开留下的 `unknown`、经用户许可的隔离和 SDK 启动前版本检查首败分别保留。0.58 验收当时，新增持久隔离或强制结束失效辅助须按具体实例取得确认。自建测试异常收尾的现行授权见下文 2026-12-05 约定。[创建范围、补修与分段验收](docs/resident-task-create-0580.md)
 
@@ -68,7 +68,7 @@ main 已合入 0.52.0 候选版，共 38 项工具。直接 MCP 完成四类根�
 
 ## 当前路线与范围变更规则
 
-常驻变量的普通新增、FB 接口、类型与初值同步及聚合成员编辑已按序合入 main。选定 Application 根下的 ST POU 创建也已合入。0.52.0 已通过[常驻根 GVL 与 DUT 声明创建的工程验收](docs/resident-declaration-create-0520.md#真实工程验收)。直接 MCP 验证四类声明，DSH CLI 验证数组创建，每次创建在原路径自动保存一次。MCP 出现新增恢复文件，在备份后取得用户对该实例的单独舍弃授权；DSH 按原条件正常收尾。普通 ST 功能块的直接 PUBLIC Method 已接入常驻会话。只读 Property/Get 已合入 main 并完成限定工程验证，可写 Property/Get/Set 已合入 0.55.0 候选版并通过工程验收。限定对象组织已随 0.56.0 合入。0.57.0 已完成常驻任务查询及已有周期任务的周期、优先级修改。0.58.0 已验证常驻 `task_create` 及绑定首个根级 ST PROGRAM。0.59.0 已验证常驻末尾追加调用。下一项为常驻 `task_call_replace`，再进入库管理。每项先补齐该场景必需的常驻查询。已合入 main 的 0.46.0 带字面初值普通单变量新增已通过[限定工程验收](docs/resident-variable-add-0460.md#真实工程结果)。更广类型和设备参数逐项限定，原生阻断项待新证据，在线能力后置。
+常驻变量的普通新增、FB 接口、类型与初值同步及聚合成员编辑已按序合入 main。选定 Application 根下的 ST POU 创建也已合入。0.52.0 已通过[常驻根 GVL 与 DUT 声明创建的工程验收](docs/resident-declaration-create-0520.md#真实工程验收)。直接 MCP 验证四类声明，DSH CLI 验证数组创建，每次创建在原路径自动保存一次。MCP 出现新增恢复文件，在备份后取得用户对该实例的单独舍弃授权；DSH 按原条件正常收尾。普通 ST 功能块的直接 PUBLIC Method 已接入常驻会话。只读 Property/Get 已合入 main 并完成限定工程验证，可写 Property/Get/Set 已合入 0.55.0 候选版并通过工程验收。限定对象组织已随 0.56.0 合入。0.57.0 已完成常驻任务查询及已有周期任务的周期、优先级修改。0.58.0 已验证常驻 `task_create` 及绑定首个根级 ST PROGRAM。0.59.0 已验证常驻末尾追加调用。0.60.0 已验证指定位置的单条调用替换。下一项为常驻库管理。每项先补齐该场景必需的常驻查询。已合入 main 的 0.46.0 带字面初值普通单变量新增已通过[限定工程验收](docs/resident-variable-add-0460.md#真实工程结果)。更广类型和设备参数逐项限定，原生阻断项待新证据，在线能力后置。
 
 0.44.0 的常驻显式初值替换已合入 main。现已合入 main 的 0.45.0 `variable_edit(add-initializer)` 已完成限定工程验收。直接 MCP 在同一常驻句柄内为根 PROGRAM 和根 GVL 的 BOOL、DINT、TIME 各补值一次；一次 DSH CLI 任务在另一工程中给 TIME 补值。每次实际修改均自动保存并读回，两份工程各编译一次并按授权正常关闭。[真实工程结果](docs/resident-add-initializer-0450.md#真实工程结果)
 
