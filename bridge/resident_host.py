@@ -74,9 +74,14 @@ def start():
     if script_hash!=intent['scriptHash']:raise ValueError('Resident entry fingerprint changed')
     core=load_fixed(intent['corePath'],intent['coreHash'],'inopro_resident_core')
     readers=load_fixed(os.path.join(os.path.dirname(intent['corePath']),'library_reference.py'),intent['libraryReaderHash'],'inopro_library_reference')
-    def read_catalog():
+    def read_catalog(with_native=False):
         from scriptengine import librarymanager
-        return readers['read_installed_inventory'](librarymanager,core['text_type'])[0]
+        result=readers['read_installed_inventory'](librarymanager,core['text_type'])
+        return result if with_native else result[0]
+    def read_managed(manager,inventory,row):
+        from scriptengine import librarymanager
+        if not readers['complete_library_inventory'](inventory):raise core['Rejection']('Incomplete direct library inventory')
+        return readers['direct_managed_identities'](manager,row,librarymanager,core['text_type'])
     import clr
     clr.AddReference('System.Windows.Forms')
     from System.Diagnostics import Process,StackTrace
@@ -92,7 +97,7 @@ def start():
         def __init__(self):
             self.frame=None;self.sequence=0;self.first=None;self.directory=None;self.request=None
             self.ownership=OwnershipRecorder(core,intent,identity,self.evidence)
-            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=readers['direct_library_inventory'],catalog_reader=read_catalog)
+            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=readers['direct_library_inventory'],catalog_reader=read_catalog,managed_reader=read_managed)
             self.session=core['ResidentSession'](self.adapter,lambda:core['file_hash'](intent['projectPath']),self.evidence,lambda:self.admission(self.request),self.authorize_save)
         def evidence(self,name,value):publish(os.path.join(self.directory,name),value)
         def observe_ownership(self,proof):self.ownership.observe(proof,self.adapter.handle,self.adapter.attempts)
@@ -138,7 +143,7 @@ def start():
                 Thread.Sleep(50)
         def service(self,req):
             self.capture();self.admission(req)
-            if (req['command'] in ('set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create','task_call_append','task_call_replace') or req['command']=='change' and req['args'].get('objectType') in ('method','property_get','property_set')) and read(os.path.join(self.directory,'request.json'))!=req:
+            if (req['command'] in ('set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create','task_call_append','task_call_replace','add_library') or req['command']=='change' and req['args'].get('objectType') in ('method','property_get','property_set')) and read(os.path.join(self.directory,'request.json'))!=req:
                 raise ValueError('Queued request differs from original service plan')
             self.evidence('request-entered.json',dict(launchId=intent['launchId'],processIdentity=identity,requestHash=core['digest'](req)))
             self.ownership.begin(req)

@@ -523,7 +523,7 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
         if(residentWrite){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
@@ -1051,7 +1051,7 @@ export class EngineeringService {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
     const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
-      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
+      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',library_reference_add:'add_library',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
       object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
       declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
     } as Record<string,string>)[op.tool];
@@ -1150,7 +1150,7 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
       throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
     if(op.tool==='property_create'){
@@ -1176,6 +1176,43 @@ export class EngineeringService {
       if(s.targetKind==='pool' || a.parentId!==s.applicationId)throw new DomainError('conflict','PARENT_MISMATCH','仅允许选定 Application 根节点');
       if(!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(a.name) || !declarationMatches(a.objectType,a.name,a.declaration,true))
         throw new DomainError('failed','INVALID_DECLARATION','仅支持完整 GVL、同名 STRUCT 或普通枚举；枚举成员显式十进制整数-32768..32767、名称和值不重复，无属性/显式基类型/表达式；数组仅同名一维ARRAY[十进制下界..上界] OF DINT，0<=下界<=上界<=255，无初始化或其他别名');
+    }
+    if(op.tool==='library_reference_add'||op.tool==='library_placeholder_resolve'){
+      if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)
+        throw new DomainError('conflict','LIBRARY_DISK_CHANGED','直接库引用写入前磁盘版本已变化，未派发IDE');
+      const refOp=await this.store.operation(a.referenceOperationId),catOp=await this.store.operation(a.catalogOperationId);
+      const ref=refOp?.response?.data as any,cat=catOp?.response?.data as any;
+      const resident=s.sessionMode==='resident';
+      const originalReference=resident
+        ? refOp?.resident&&refOp.project?.sessionId===s.sessionId&&ref?.residentVersion===s.residentVersion&&!ref.libraryPageError
+        : ref?.readOnlyEvidence?.unchanged===true&&ref.readOnlyEvidence.beforeDiskHash===a.expectedDiskHash;
+      if(refOp?.tool!=='library_inspect'||refOp.status!=='succeeded'||refOp.args.projectId!==a.projectId||
+        refOp.args.applicationId!==a.applicationId||ref?.configurationVersion!==a.expectedReferenceVersion||
+        ref?.diskHash!==a.expectedDiskHash||!originalReference||
+        !completeLibraryInventory(ref,true)||
+        !ref.managers?.some((m:any)=>m.managerId===a.managerId))
+        throw new DomainError('conflict','LIBRARY_REFERENCE_EVIDENCE',op.tool==='library_placeholder_resolve'?placeholderReferenceConflict:'缺少同一工程完整且当前的直接引用查询证据，未派发IDE');
+      if(op.tool==='library_placeholder_resolve' &&
+        (!completePlaceholderInventory(ref,true)||ref?.placeholderVersionScheme!==LIB_PLACEHOLDER_SCHEME||
+         ref?.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
+         !Array.isArray(ref?.references)||
+         ref.references.filter((r:any)=>r.managerId===a.managerId&&r.rawFields.id===a.placeholderReferenceId&&
+           r.rawFields.is_placeholder===true&&r.rawFields.is_managed===false&&r.rawFields.system_library===false&&
+           r.rawFields.explicit_redirection===a.expectedExplicitRedirection&&r.unavailableFields.length===0&&
+           (a.expectedExplicitRedirection===null||r.rawFields.effective_resolution===a.expectedExplicitRedirection)&&
+           (a.expectedExplicitRedirection!==null||
+             [r.rawFields.effective_resolution,r.rawFields.resolution_info].every((v:unknown)=>
+               v===null||v===undefined||v===''||v==='None'))).length!==1))
+        throw new DomainError('conflict','PLACEHOLDER_REFERENCE_EVIDENCE','缺少当前且完整的应用级占位符查询证据，未派发IDE');
+      if(catOp?.tool!=='library_catalog'||catOp.status!=='succeeded'||cat?.catalogVersion!==a.expectedCatalogVersion||
+        resident&&(!catOp.resident||catOp.project?.sessionId!==s.sessionId||catOp.bridge?.launchId!==refOp.bridge?.launchId||
+          cat?.residentVersion!==s.residentVersion||cat?.diskHash!==s.diskHash||cat?.libraryPageError)||
+        cat?.scope?.enumerationComplete!==true||!cat.entries?.some((x:any)=>x.identity===a.installedIdentity&&
+          (op.tool==='library_placeholder_resolve'||x.defaultNamespace===a.expectedNamespace)))
+        throw new DomainError('conflict','INSTALLED_LIBRARY_EVIDENCE','缺少完整且精确的本机已安装库查询证据，未派发IDE');
+      // The bridge must re-enumerate the same bounded direct-reference scope.
+      return this.bridge(op,op.tool==='library_placeholder_resolve'?'resolve_placeholder':'add_library',s,
+        {...a,maxReferences:refOp.args.maxReferences,...(resident?{expectedResidentVersion:s.residentVersion,referenceCaptureHash:ref.libraryCaptureHash}:{})});
     }
     if(s.sessionMode==='resident'){
       const command=residentCommand;
@@ -1265,38 +1302,6 @@ export class EngineeringService {
         clearTarget(ref,a,true,true);
       }catch(e:any){throw new DomainError('conflict','PLACEHOLDER_CLEAR_REFERENCE_EVIDENCE',placeholderReferenceConflict+' '+e.message);}
       return this.bridge(op,'clear_placeholder',s,{...a,maxReferences:prior!.args.maxReferences,expectedSourceSnapshot:s.snapshot});
-    }
-    if(op.tool==='library_reference_add'||op.tool==='library_placeholder_resolve'){
-      if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)
-        throw new DomainError('conflict','LIBRARY_DISK_CHANGED','直接库引用写入前磁盘版本已变化，未派发IDE');
-      const refOp=await this.store.operation(a.referenceOperationId),catOp=await this.store.operation(a.catalogOperationId);
-      const ref=refOp?.response?.data as any,cat=catOp?.response?.data as any;
-      if(refOp?.tool!=='library_inspect'||refOp.status!=='succeeded'||refOp.args.projectId!==a.projectId||
-        refOp.args.applicationId!==a.applicationId||ref?.configurationVersion!==a.expectedReferenceVersion||
-        ref?.diskHash!==a.expectedDiskHash||ref?.readOnlyEvidence?.unchanged!==true||
-        ref?.readOnlyEvidence?.beforeDiskHash!==a.expectedDiskHash||
-        !completeLibraryInventory(ref,true)||
-        !ref.managers?.some((m:any)=>m.managerId===a.managerId))
-        throw new DomainError('conflict','LIBRARY_REFERENCE_EVIDENCE',op.tool==='library_placeholder_resolve'?placeholderReferenceConflict:'缺少同一工程完整且当前的直接引用查询证据，未派发IDE');
-      if(op.tool==='library_placeholder_resolve' &&
-        (!completePlaceholderInventory(ref,true)||ref?.placeholderVersionScheme!==LIB_PLACEHOLDER_SCHEME||
-         ref?.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
-         !Array.isArray(ref?.references)||
-         ref.references.filter((r:any)=>r.managerId===a.managerId&&r.rawFields.id===a.placeholderReferenceId&&
-           r.rawFields.is_placeholder===true&&r.rawFields.is_managed===false&&r.rawFields.system_library===false&&
-           r.rawFields.explicit_redirection===a.expectedExplicitRedirection&&r.unavailableFields.length===0&&
-           (a.expectedExplicitRedirection===null||r.rawFields.effective_resolution===a.expectedExplicitRedirection)&&
-           (a.expectedExplicitRedirection!==null||
-             [r.rawFields.effective_resolution,r.rawFields.resolution_info].every((v:unknown)=>
-               v===null||v===undefined||v===''||v==='None'))).length!==1))
-        throw new DomainError('conflict','PLACEHOLDER_REFERENCE_EVIDENCE','缺少当前且完整的应用级占位符查询证据，未派发IDE');
-      if(catOp?.tool!=='library_catalog'||catOp.status!=='succeeded'||cat?.catalogVersion!==a.expectedCatalogVersion||
-        cat?.scope?.enumerationComplete!==true||!cat.entries?.some((x:any)=>x.identity===a.installedIdentity&&
-          (op.tool==='library_placeholder_resolve'||x.defaultNamespace===a.expectedNamespace)))
-        throw new DomainError('conflict','INSTALLED_LIBRARY_EVIDENCE','缺少完整且精确的本机已安装库查询证据，未派发IDE');
-      // The bridge must re-enumerate the same bounded direct-reference scope.
-      return this.bridge(op,op.tool==='library_placeholder_resolve'?'resolve_placeholder':'add_library',s,
-        {...a,maxReferences:refOp.args.maxReferences});
     }
     if(['folder_create','object_move'].includes(op.tool)){
       if(a.expectedDiskHash!==s.diskHash||digest(await fs.readFile(s.workingPath))!==a.expectedDiskHash)

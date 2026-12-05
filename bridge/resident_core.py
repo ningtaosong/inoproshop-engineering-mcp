@@ -136,7 +136,7 @@ def validate_owned_projects(proof,path,handle):
 
 class NativeProjectAdapter(object):
     """Only public open/get_children/text getters/text.replace; no business helper auto-save."""
-    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None,catalog_reader=None):
+    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None,catalog_reader=None,managed_reader=None):
         self.projects=projects;self.path=path;self.same_reference=same_reference
         self.thread_id=thread_id;self.thread=None;self.project=None;self.target=None;self.handle=None
         self.observe_ownership=observe_ownership;self.last_ownership=None
@@ -144,6 +144,7 @@ class NativeProjectAdapter(object):
         self.system=system
         self.library_reader=library_reader
         self.catalog_reader=catalog_reader
+        self.managed_reader=managed_reader
 
     def _owned(self):
         current=self.thread_id()
@@ -253,6 +254,18 @@ class NativeProjectAdapter(object):
         inventory=self.library_reader(state['projectPath'],args,state['nodes'][aid]['path'],rows,[],text_type)
         inventory['diskHash']=disk
         return inventory
+
+    def library_references(self,state,args,disk,row):
+        inventory=self.libraries(state,args,disk)
+        managers=inventory['managers']
+        if len(managers)!=1 or managers[0]['managerId']!=args['managerId']:
+            raise Rejection('Expected the unique native library manager of this Application')
+        manager=self.objects[args['managerId']]
+        return dict(inventory=inventory,managed=self.managed_reader(manager,inventory,row))
+
+    def add_library(self,oid,library):
+        self._owned()
+        self.objects[oid].add_library(library)
 
     def structure(self,state,args,disk):
         rows=[];indices={};cap=args['maxNodes'];failures=[]
@@ -1197,6 +1210,114 @@ def checked_diagnostics(value,aid):
     errors=sum(1 for r in rows if r['severity'] in ('fatalerror','error'));warnings=sum(1 for r in rows if r['severity']=='warning')
     return dict(errorCount=errors,warningCount=warnings,buildPassed=errors==0)
 
+def planned_initializer(before,args,obj,aid,disk,deps):
+    action=args.get('action')
+    member_edit=action in ('set-member-initializer','add-member-initializer')
+    if (obj['objectType'] not in ('gvl','st_pou','function_block') or not (member_edit or action in ('add','set-initializer','add-initializer','set-type'))
+        or (action not in ('add','set-type') and 'type' in args)
+        or (action!='set-type' and 'expectedOldType' in args)
+        or ('section' in args and (action=='set-type' or obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
+            or (action=='set-initializer' and 'expectedOldInitializer' not in args)))
+        or (not member_edit and any(k in args for k in ('memberName','typeObjectId','expectedTypeHash')))
+        or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
+        raise Rejection('Initializer target or version differs')
+    patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
+    raw=obj['declaration'].encode('utf-16-le')
+    if type(start) not in int_types or start<0:
+        raise Rejection('Native initializer span differs from plan')
+    offset=start*2
+    if action=='add':
+        name=args['name'];typ=args.get('type');value=args['initializer']
+        struct_field_name(name)
+        if old!='' or 'expectedOldInitializer' in args or not valid_scalar_literal(typ,value):
+            raise Rejection('Expected one new initialized scalar')
+        prefix=raw[:offset].decode('utf-16-le');tail=raw[offset:].decode('utf-16-le')
+        ending=re.search(r'(\r\n|\r|\n)\Z',prefix)
+        if (not ending or not re.match(r'[ \t]*END_VAR\b',tail,re.I)
+            or new.lstrip(' \t')!=name+' : '+typ+' := '+value+';'+ending.group(1)):
+            raise Rejection('New variable must occupy one line before END_VAR')
+    elif action=='add-initializer':
+        if old!='' or 'expectedOldInitializer' in args or new!=' := '+args['initializer'] or raw[offset:offset+2]!=b';\x00':
+            raise Rejection('Native initializer insertion must precede the declaration semicolon')
+    elif action=='add-member-initializer':
+        member,sep,value=new.partition(' := ')
+        if (old!='' or 'expectedOldInitializer' in args or raw[offset:offset+2]!=b')\x00'
+            or member.lower()!=', '+args['memberName'].lower() or not sep or value!=args['initializer']):
+            raise Rejection('Expected one named member insertion before the aggregate close')
+    elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old
+          or raw[offset:offset+len(old)*2]!=old.encode('utf-16-le')):
+        raise Rejection('Native initializer span differs from plan')
+    if member_edit:
+        dut=object_data(before,args['typeObjectId'],aid)
+        type_name=dut['path'][-1].lower()
+        matches=[n for n in before['nodes'].values() if n['applicationId']==aid and n['path'] and n['path'][-1].lower()==type_name]
+        if dut['objectType']!='structure':raise Rejection('Root STRUCT required')
+        fields=struct_fields(dut['declaration'],dut['path'][-1])[2]
+        field_type=fields.get(args['memberName'].lower())
+        if (obj['objectType']!='gvl' or dut['path'][:-1]!=before['nodes'][aid]['path']
+            or len(matches)!=1 or dut['contentHash']!=args['expectedTypeHash']
+            or not valid_scalar_literal(field_type,args['initializer'])
+            or (action=='set-member-initializer' and (args.get('expectedOldInitializer')!=old or not valid_scalar_literal(field_type,old)))):
+            raise Rejection('Member type binding or literal differs')
+    prefix=raw[:offset]
+    if action=='set-type':
+        pos=patch.get('typeStart');old_type=args.get('expectedOldType');target=args.get('type')
+        if (not valid_scalar_literal(old_type,old) or not valid_scalar_literal(target,new)
+            or args.get('expectedOldInitializer')!=old or type(pos) not in int_types
+            or pos<0 or pos+len(old_type)>start):
+            raise Rejection('Type and initializer require two ordered verified spans')
+        begin=pos*2;end=begin+len(old_type)*2
+        if raw[begin:end].upper()!=old_type.encode('utf-16-le'):
+            raise Rejection('Native variable type differs from the authorized old type')
+        if old_type!=target:
+            prefix=raw[:begin]+target.encode('utf-16-le')+raw[end:offset]
+    planned=(prefix+new.encode('utf-16-le')+raw[offset+len(old)*2:]).decode('utf-16-le')
+    if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
+        raise Rejection('Native initializer result differs from the authorized declaration')
+    return planned
+
+def exact_library_reference(evidence,row):
+    found=None
+    refs=evidence['inventory']['references']
+    if len(refs)!=len(evidence['managed']):raise ValueError('Managed identity coverage differs')
+    identity=dict((k,v) for k,v in row.items() if k!='identity')
+    for ref,managed in zip(refs,evidence['managed']):
+        fields=ref['rawFields']
+        if fields['name'].lower()==row['displayName'].lower():
+            if found is not None or fields['is_placeholder'] or not fields['is_managed'] or fields['namespace']!=row['defaultNamespace'] or managed!=identity:
+                raise Rejection('Conflicting or duplicate exact direct library')
+            found=ref
+        elif fields['namespace'].lower()==row['defaultNamespace'].lower():
+            raise Rejection('Direct reference namespace collision')
+        elif fields['is_managed'] and managed['company'].lower()==row['company'].lower() and managed['title'].lower()==row['title'].lower():
+            raise Rejection('Another direct version of the same library exists')
+        elif fields['is_placeholder'] and text_type(fields['placeholder_name']).lower()==row['title'].lower():
+            raise Rejection('A same-name placeholder exists')
+    return found
+
+def added_library_state(before,after,previous,current,row,oid):
+    added=exact_library_reference(current,row)
+    if added is None or added['rawFields']['name']!=row['displayName']:raise ValueError('Added managed library missing')
+    # Original batch evidence retains every original reference index and order.
+    if current['inventory']['references']!=previous['inventory']['references']+[added] or current['managed'][:-1]!=previous['managed']:
+        raise ValueError('Original direct references or managed identities changed')
+    original=before['nodes'][oid]
+    if added['order']!=len(original['directLibraries']) or added['rawFields']['id'] in [r['id'] for r in original['directLibraries']]:
+        raise ValueError('Added reference order or native ID differs')
+    manager=dict(original,directLibraries=original['directLibraries']+[added['rawFields']])
+    nodes=dict(before['nodes']);nodes[oid]=manager
+    opened=dict(before['openedProjects'])
+    new_handles=set(after['openedProjects'])-set(opened)
+    if len(new_handles)==1:
+        key=new_handles.pop()
+        library=after['openedProjects'][key]
+        repository_file=row['repositoryFile']
+        if (os.path.isabs(repository_file) and os.path.isabs(library['path']) and
+                normalized_path(library['path'])==normalized_path(repository_file)):
+            opened[key]=dict(handle=int(key),path=library['path'],primary=False,library=True)
+    if after!=dict(before,nodes=nodes,openedProjects=opened):raise ValueError('Other project state changed during library add')
+    return added
+
 class ResidentSession(object):
     def __init__(self,adapter,disk_hash,publish,admission=lambda:None,authorize_save=None):
         self.adapter=adapter;self.disk_hash=disk_hash;self.publish=publish;self.admission=admission;self.poison=None;self.secondary=[];self.previous_disk=None;self.edits=0;self.authorize_save=authorize_save
@@ -1238,6 +1359,24 @@ class ResidentSession(object):
         if before!=after or disk!=observed_disk:raise Conflict('Project changed during installed catalog inspection')
         data['catalogInventory']=inventory
 
+    def library_plan(self,state,args,disk):
+        catalog,native=self.adapter.catalog_reader(True)
+        if catalog['enumerationComplete'] is not True or catalog['catalogVersion']!=args['expectedCatalogVersion']:
+            raise Rejection('Installed catalog incomplete or version changed')
+        ident=args['installedIdentity']
+        selected=[row for row in catalog['entries'] if row['identity']==ident]
+        if len(selected)!=1 or len(native.get(ident,[]))!=1 or selected[0]['defaultNamespace']!=args['expectedNamespace']:
+            raise Rejection('Installed identity or default namespace differs')
+        row=selected[0]
+        refs=self.adapter.library_references(state,args,disk,row)
+        inventory=refs['inventory']
+        if args['expectedReferenceVersion']!=inventory['configurationVersion'] or args['referenceCaptureHash']!=digest(inventory):
+            raise Rejection('Direct reference inventory differs from the queried version')
+        exact=exact_library_reference(refs,row)
+        if exact is None and len(inventory['references'])>=min(args['maxReferences'],2000):
+            raise Rejection('Current enumeration limit cannot cover the added reference')
+        return dict(catalog=catalog,references=refs),native[ident][0],row,exact
+
     def read_structure_page(self,request,before,args,disk,data):
         image=digest([before,disk])
         if image!=self.structure_state:self.structures.clear();self.structure_state=image
@@ -1270,7 +1409,8 @@ class ResidentSession(object):
             accessor_edit=command=='change' and args.get('objectType') in ('property_get','property_set')
             organizing=command in ('create_folder','move_object');moving=command=='move_object'
             task_update=command=='task_update';task_create=command=='task_create';task_binding=command in ('task_create','task_call_append','task_call_replace');task_write=task_update or task_binding
-            if not organizing and not task_write and command not in ('inspect','list','read','structure','libraries','catalog','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
+            library=command=='add_library'
+            if not organizing and not task_write and not library and command not in ('inspect','list','read','structure','libraries','catalog','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -1309,9 +1449,18 @@ class ResidentSession(object):
             if command in ('read','change','add_struct_field','set_initializer'):
                 reader=property_data if accessor_edit else method_data if method_edit else readable_object if command=='read' else implementation_target if command=='change' else object_data
                 obj=reader(before,args['objectId'],aid);data.update(obj)
-            if organizing or task_write or command in ('change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'):
+            if organizing or task_write or library or command in ('change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'):
                 insertion=None;planned=None
-                if task_binding:
+                if library:
+                    if args['expectedDiskHash']!=disk:raise Rejection('Direct library disk version differs')
+                    self.adapter.method_file_writable()
+                    plan,native_lib,row,existing=self.library_plan(before,args,disk)
+                    self.adapter.method_permission(args['managerId'])
+                    self.publish('library-plan.json',plan)
+                    inventory=plan['references']['inventory']
+                    data.update(projectId=args['projectId'],managerId=args['managerId'],installedIdentity=row['identity'],
+                        installed=row,catalogVersion=args['expectedCatalogVersion'],before=inventory,beforeReferenceVersion=inventory['configurationVersion'])
+                elif task_binding:
                     if args['expectedDiskHash']!=disk:raise Rejection('Task disk version differs')
                     program,cyclic_id=task_binding_target(before,args,inventory,task_create)
                     old_program=replacement_source(before,args,inventory) if command=='task_call_replace' else None
@@ -1381,86 +1530,35 @@ class ResidentSession(object):
                     if args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk:raise Rejection('Structure project or disk version changed')
                     planned,insertion=plan_struct_field(obj,args)
                 elif command=='set_initializer':
-                    action=args.get('action')
-                    member_edit=action in ('set-member-initializer','add-member-initializer')
-                    if (obj['objectType'] not in ('gvl','st_pou','function_block') or not (member_edit or action in ('add','set-initializer','add-initializer','set-type'))
-                        or (action not in ('add','set-type') and 'type' in args)
-                        or (action!='set-type' and 'expectedOldType' in args)
-                        or ('section' in args and (action=='set-type' or obj['objectType']!='function_block' or args['section'] not in ('VAR_INPUT','VAR_OUTPUT')
-                            or (action=='set-initializer' and 'expectedOldInitializer' not in args)))
-                        or (not member_edit and any(k in args for k in ('memberName','typeObjectId','expectedTypeHash')))
-                        or args.get('expectedSnapshot')!=digest(deps) or args.get('expectedDiskHash')!=disk):
-                        raise Rejection('Initializer target or version differs')
-                    patch=args['literalPatch'];old=patch['before'];new=patch['after'];start=patch['start']
-                    raw=obj['declaration'].encode('utf-16-le')
-                    if type(start) not in int_types or start<0:
-                        raise Rejection('Native initializer span differs from plan')
-                    offset=start*2
-                    if action=='add':
-                        name=args['name'];typ=args.get('type');value=args['initializer']
-                        struct_field_name(name)
-                        if old!='' or 'expectedOldInitializer' in args or not valid_scalar_literal(typ,value):
-                            raise Rejection('Expected one new initialized scalar')
-                        prefix=raw[:offset].decode('utf-16-le');tail=raw[offset:].decode('utf-16-le')
-                        ending=re.search(r'(\r\n|\r|\n)\Z',prefix)
-                        if (not ending or not re.match(r'[ \t]*END_VAR\b',tail,re.I)
-                            or new.lstrip(' \t')!=name+' : '+typ+' := '+value+';'+ending.group(1)):
-                            raise Rejection('New variable must occupy one line before END_VAR')
-                    elif action=='add-initializer':
-                        if old!='' or 'expectedOldInitializer' in args or new!=' := '+args['initializer'] or raw[offset:offset+2]!=b';\x00':
-                            raise Rejection('Native initializer insertion must precede the declaration semicolon')
-                    elif action=='add-member-initializer':
-                        member,sep,value=new.partition(' := ')
-                        if (old!='' or 'expectedOldInitializer' in args or raw[offset:offset+2]!=b')\x00'
-                            or member.lower()!=', '+args['memberName'].lower() or not sep or value!=args['initializer']):
-                            raise Rejection('Expected one named member insertion before the aggregate close')
-                    elif (not old or new!=args['initializer'] or args.get('expectedOldInitializer',old)!=old
-                          or raw[offset:offset+len(old)*2]!=old.encode('utf-16-le')):
-                        raise Rejection('Native initializer span differs from plan')
-                    if member_edit:
-                        dut=object_data(before,args['typeObjectId'],aid)
-                        type_name=dut['path'][-1].lower()
-                        matches=[n for n in before['nodes'].values() if n['applicationId']==aid and n['path'] and n['path'][-1].lower()==type_name]
-                        if dut['objectType']!='structure':raise Rejection('Root STRUCT required')
-                        fields=struct_fields(dut['declaration'],dut['path'][-1])[2]
-                        field_type=fields.get(args['memberName'].lower())
-                        if (obj['objectType']!='gvl' or dut['path'][:-1]!=before['nodes'][aid]['path']
-                            or len(matches)!=1 or dut['contentHash']!=args['expectedTypeHash']
-                            or not valid_scalar_literal(field_type,args['initializer'])
-                            or (action=='set-member-initializer' and (args.get('expectedOldInitializer')!=old or not valid_scalar_literal(field_type,old)))):
-                            raise Rejection('Member type binding or literal differs')
-                    prefix=raw[:offset]
-                    if action=='set-type':
-                        pos=patch.get('typeStart');old_type=args.get('expectedOldType');target=args.get('type')
-                        if (not valid_scalar_literal(old_type,old) or not valid_scalar_literal(target,new)
-                            or args.get('expectedOldInitializer')!=old or type(pos) not in int_types
-                            or pos<0 or pos+len(old_type)>start):
-                            raise Rejection('Type and initializer require two ordered verified spans')
-                        begin=pos*2;end=begin+len(old_type)*2
-                        if raw[begin:end].upper()!=old_type.encode('utf-16-le'):
-                            raise Rejection('Native variable type differs from the authorized old type')
-                        if old_type!=target:
-                            prefix=raw[:begin]+target.encode('utf-16-le')+raw[end:offset]
-                    planned=(prefix+new.encode('utf-16-le')+raw[offset+len(old)*2:]).decode('utf-16-le')
-                    if hashlib.sha256(planned.encode('utf-8')).hexdigest()!=patch['declarationHash']:
-                        raise Rejection('Native initializer result differs from the authorized declaration')
+                    planned=planned_initializer(before,args,obj,aid,disk,deps)
                 elif not obj['hasImplementation'] or args.get('objectType') is not None or args.get('declaration')!=obj['declaration'] or not isinstance(args.get('implementation'),string_types):raise Rejection('Resident mode only replaces implementation; declaration must match exactly')
-                if args.get('expectedResidentVersion')!=version or (not creating and not organizing and not task_write and args.get('expectedHash')!=obj['contentHash']):raise Rejection('Current memory or disk differs; reread before deciding')
+                if args.get('expectedResidentVersion')!=version or (not creating and not organizing and not task_write and not library and args.get('expectedHash')!=obj['contentHash']):raise Rejection('Current memory or disk differs; reread before deciding')
                 self.publish('checkpoint.json',dict(request=request,state=before,diskHash=disk,residentVersion=version))
                 again=self.adapter.snapshot()
                 self.publish('predispatch.json',dict(state=again,diskHash=self.disk_hash()))
                 folder_edit=command=='change' and args.get('objectType') is None and before['nodes'][args['objectId']]['parentId']!=aid
-                if dependencies(again)!=deps or ((task_write or organizing or creating or method_edit or accessor_edit or folder_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
+                if dependencies(again)!=deps or ((library or task_write or organizing or creating or method_edit or accessor_edit or folder_edit) and again!=before) or self.disk_hash()!=disk:raise Rejection('State changed before dispatch')
                 if task_binding and self.adapter.task_factory_context(again,args)!=context:raise Rejection('Task factory context changed before dispatch')
-                if (task_update and not changes) or (moving and args['sourceParentId']==args['targetParentId']) or (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
+                if library:
+                    fresh,native_lib,row,existing=self.library_plan(again,args,disk)
+                    self.publish('library-predispatch.json',fresh)
+                    if fresh!=plan:raise Rejection('Direct library plan changed before dispatch')
+                    self.adapter.method_permission(args['managerId'])
+                if (library and existing is not None) or (task_update and not changes) or (moving and args['sourceParentId']==args['targetParentId']) or (command=='change' and args['implementation']==obj['implementation'] and args['declaration']==obj['declaration']) or (command=='set_initializer' and planned==obj['declaration']):
+                    if library:
+                        after=self.adapter.snapshot()
+                        observed_disk=self.disk_hash()
+                        self.publish('library-after.json',dict(state=after,diskHash=observed_disk))
+                        if after!=before or observed_disk!=disk:raise Conflict('Project changed during exact direct library confirmation')
                     self.publish('no-op.json',dict(requestHash=digest(request),stateHash=digest(deps),unchanged=True))
                     data.update(noOp=True,persistedToProject=False,persistedToWorkingCopy=False)
                     if moving:data.update(organization_result(again,args,args['objectId'],True,False,prior_structure))
+                    if library:data.update(changed=False,after=inventory,referenceVersion=inventory['configurationVersion'])
                     if task_update:data.update(after=inventory,taskConfigurationVersion=data['configurationVersion'])
                 else:
                     if request.get('savePolicy')!='resident-confirmed-change-save-v1' or self.authorize_save is None:raise Rejection('Current automatic save protocol required')
                     expected=copy.deepcopy(deps)
-                    action=args['action'] if command=='set_initializer' else {'task_create':'create-task','task_call_append':'append-task-call','task_call_replace':'replace-task-call','task_update':'update-task-config','create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
+                    action=args['action'] if command=='set_initializer' else {'add_library':'add-library','task_create':'create-task','task_call_append':'append-task-call','task_call_replace':'replace-task-call','task_update':'update-task-config','create_folder':'create-folder','move_object':'move-object','add_struct_field':'add-struct-field','create_property':'create-property','change':('replace-get-text' if args['objectType']=='property_get' else 'replace-set-text') if accessor_edit else 'replace-method-text' if method_edit else 'replace-implementation','create_method':'create-method','create_pou':'create-pou','create_declaration':'create-declaration'}[command]
                     if planned is not None:expected['nodes'][args['objectId']]['declaration']=planned
                     elif command=='change':expected['nodes'][args['objectId']].update(implementation=args['implementation'],declaration=args['declaration'])
                     dispatch=dict(operationId=request['operationId'],requestId=request['requestId'],action=action)
@@ -1470,7 +1568,9 @@ class ResidentSession(object):
                     if self.disk_hash()!=disk:raise Conflict('Disk changed at final dispatch gate')
                     dispatched=True;phase=action
                     is_pou=command=='create_pou';is_method=command=='create_method'
-                    if task_create:
+                    if library:
+                        self.adapter.add_library(args['managerId'],native_lib)
+                    elif task_create:
                         oid=self.adapter.create_task(args['taskConfigurationId'],args['name'])
                         factory=self.adapter.snapshot()
                         self.publish('factory.json',dict(objectId=oid,state=factory))
@@ -1572,6 +1672,11 @@ class ResidentSession(object):
                         else:self.adapter.replace_implementation(oid,args['implementation'])
                     after=self.adapter.snapshot();self.publish('after.json',dict(state=after,diskHash=self.disk_hash()))
                     actual=dependencies(after)
+                    if library:
+                        current_refs=self.adapter.library_references(after,args,disk,row)
+                        self.publish('library-added.json',current_refs)
+                        added=added_library_state(before,after,plan['references'],current_refs,row,args['managerId'])
+                        expected=actual
                     if task_binding:
                         if command=='task_call_replace':expected=dependencies(task_replaced_state(before,after,args,program['path'][-1]))
                         else:expected=dependencies(task_bound_state(period if task_create else retained_call_ids(before,after,oid),after,oid,program))
@@ -1601,7 +1706,9 @@ class ResidentSession(object):
                     if authorization!=expected_authorization:raise ValueError('Save authorization binding differs')
                     # Last public snapshot and lease check before invoking the synchronous save.
                     current=self.adapter.snapshot()
-                    if build_state_view(current)!=build_state_view(after) or task_write and current!=after or self.disk_hash()!=disk:raise Conflict('State changed at final save gate')
+                    if build_state_view(current)!=build_state_view(after) or (task_write or library) and current!=after or self.disk_hash()!=disk:raise Conflict('State changed at final save gate')
+                    if library and self.adapter.library_references(current,args,disk,row)!=current_refs:
+                        raise Conflict('Managed library identity changed before save')
                     self.admission()
                     call=dict(requestHash=digest(request),authorizationHash=digest(authorization),projectHandle=after['projectHandle'],projectPath=after['projectPath'],method='ScriptProject.save',attempt=1)
                     phase='save';self.publish('save-call.json',call)
@@ -1612,12 +1719,16 @@ class ResidentSession(object):
                     reads=[]
                     for label in ('first','second'):
                         read=self.adapter.saved_snapshot();read['diskHash']=self.disk_hash()
+                        if library:read['libraryEvidence']=self.adapter.library_references(read['state'],args,read['diskHash'],row)
                         if task_binding:read['taskContext']=self.adapter.task_factory_context(read['state'],args)
                         self.publish('save-read-'+label+'.json',read);reads.append(read)
                     first,second=reads
                     for read in reads:
                         dependencies(read['state'])
                         if read['dirtyBefore'] is not False or read['dirtyAfter'] is not False or build_state_view(read['state'])!=build_state_view(after) or read['diskHash']==disk:raise ValueError('Save returned without confirmed current state/file change')
+                        if library:
+                            saved_refs=dict(current_refs,inventory=dict(current_refs['inventory'],diskHash=read['diskHash']))
+                            if read['state']!=after or read['libraryEvidence']!=saved_refs:raise ValueError('Saved direct library or project state differs')
                         if task_write and read['state']!=after:raise ValueError('Saved task state or open project ownership differs')
                         if task_binding and read['taskContext']!=context:raise ValueError('Saved task configuration or controller ownership differs')
                     if first['diskHash']!=second['diskHash'] or self.disk_hash()!=second['diskHash']:raise ValueError('Saved file version changed during verification')
@@ -1625,7 +1736,10 @@ class ResidentSession(object):
                     self.publish('save-receipt.json',receipt)
                     disk=second['diskHash'];self.edits+=1
                     reader=property_data if accessor_edit or command=='create_property' else method_data if method_edit or command=='create_method' else implementation_target if command=='change' else object_data
-                    if task_write:
+                    if library:
+                        saved_inventory=second['libraryEvidence']['inventory']
+                        result_object=dict(changed=True,noOp=False,addedReference=added,after=saved_inventory,referenceVersion=saved_inventory['configurationVersion'])
+                    elif task_write:
                         result_object=saved_task_version(second['state'],args,task_order)
                         if task_create:
                             result_object.update(created_task_result(inventory,result_object['after'],oid,args,program,context['controller'],disk))

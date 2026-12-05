@@ -31,7 +31,7 @@ const descriptions:Record<string,string>={
   project_open_copy:'新源创建独立副本并激活；已登记源或副本复用原副本，核对成功后切换。禁止覆盖源工程。',
   project_activate:'按已查询的 projectId 核对并激活原登记工程（保持直接/副本模式）；有未决操作时拒绝，失败保留原活动工程。',
   library_catalog:'只读列出当前本机原生已安装库，不需要工程身份。返回原生名称、版本、厂商、默认命名空间、仓库文件与精确身份；可用 query 过滤名称/厂商/版本/命名空间，按同一目录版本分页，或用 detailIdentity 取精确详情。过滤不是精确身份判定；读取不完整或截断明确标注。此查询不代表工程已引用、解析或运行加载。',
-  library_reference_add:'把先由 library_catalog 精确查询的已安装库，加入当前 Application 的指定原生库管理器。需先用 library_inspect 取得完整直接引用和配置版本；提交两个查询操作引用、库身份、默认命名空间及当前磁盘哈希。写前重新核对目录和引用，冲突拒绝；同一精确引用为 no-op。写入后保存关闭重开及读回，部分结果不确定冻结，不自动安装、升级、删除或回滚。库变动后须重新编译；默认不做 project_compare。',
+  library_reference_add:'把先由 library_catalog 精确查询的已安装库，加入当前 Application 的指定原生库管理器。需先用 library_inspect 取得完整直接引用和配置版本；提交两个查询操作引用、库身份、默认命名空间及当前磁盘哈希。写前重新核对目录和引用，冲突拒绝；同一精确引用为 no-op。常驻在同一会话读回后保存一次并保持打开，批处理保存关闭重开。部分结果不确定冻结，不自动安装、升级、删除或回滚。库变动后须重新编译；默认不做 project_compare。',
   library_placeholder_resolve:libraryPlaceholderResolveDescription,
   library_placeholder_clear:libraryPlaceholderClearDescription,
   object_list:'resident列出根及直接文件夹内普通ST POU、根受支持声明及上述普通ST FB的直接PUBLIC void/DINT Method、PUBLIC DINT Property与其Get/Set。新首查offset=0默认省略expectedResidentVersion；续页使用本次清单返回的residentVersion。修改前用object_read取得当前版本。旧模式分页列出精确应用的原生PUBLIC ST void/DINT Method、PUBLIC DINT只读Get或可读写Get+Set的Property及独立访问器，保留父链及结构，不能仅凭Get/Set名称定位；以及ST POU和根节点GVL/结构体/普通枚举/一维定长数组DUT。保留真实GUID、完整路径、有无实现及未支持子对象缺口。',

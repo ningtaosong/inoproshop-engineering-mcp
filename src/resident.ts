@@ -15,12 +15,12 @@ import {isMemberInitializerAction,planResidentInitializer,planMemberInitializerE
 import {PROPERTY_NATIVE,ACCESSOR_NATIVE} from './properties.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 import {FOLDER_NATIVE} from './organization.js';
-import {verifyResidentCatalog,verifyResidentLibraries} from './resident-libraries.js';
+import {verifyResidentCatalog,verifyResidentLibraries,verifyLibrarySources,verifyLibraryChange} from './resident-libraries.js';
 import {verifyOrganizationChange,verifyStructurePage} from './resident-organization.js';
 import {residentTaskInventory,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 import {taskConfigurationVersion} from './task-config.js';
 
-export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create','task_call_append','task_call_replace']);
+export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create','task_call_append','task_call_replace','add_library']);
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
 export const residentHash=(v:unknown)=>digest(stable(v));
@@ -176,6 +176,18 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
   if(Object.entries(inventory).some(([k,v])=>!equal(data[k],v))||data.configurationVersion!==taskConfigurationVersion(inventory)||
      data.memoryModified!==false)throw Error('Task query differs from native inventory');
  }
+ if(request.command==='add_library'){
+  if(data.changed===true){
+   const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
+  }else{
+   const [checkpoint,pre,after,noop,dispatch,save]=await Promise.all(['checkpoint','predispatch','library-after','no-op','dispatch','save-call'].map(n=>readJson(path.join(directory,n+'.json'))));
+   if(!equal(after,before))throw Error('Missing or changed final project state or disk during exact direct library confirmation');
+   await verifyLibraryChange(request,before,after,directory,data,false);
+   if(!equal(checkpoint,{request,state:before.state,diskHash:before.diskHash,residentVersion:version})||!equal(pre,before)||
+      !equal(noop,{requestHash:residentHash(request),stateHash:residentHash(deps),unchanged:true})||dispatch||save||
+      data.memoryModified!==false||data.persistedToProject!==false)throw Error('Exact managed reference was not a confirmed no-op');
+  }
+ }
  if(request.command==='task_create'||request.command==='task_call_append'||request.command==='task_call_replace'){
   const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
   if(data.savedDiskHash!==finalDisk)throw Error('Saved task file differs');
@@ -325,6 +337,7 @@ export class ResidentChannel {
    if(!first)await onStart(this.identity!.pid,this.launchId!);
    await fs.mkdir(directory,{recursive:true});
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
+   if(request.command==='add_library')await verifyLibrarySources(request,directory,this.launchId!,this.identity!);
    if(request.fileGuard){
     if(fileIdentity!==request.fileGuard.expectedFileIdentity||diskHash!==request.fileGuard.expectedDiskHash)
      throw new DomainError('conflict','PROJECT_FILE_CHANGED','新开请求派发前，工程文件身份或保存版本已变化');

@@ -11,7 +11,7 @@ import {FOLDER_NATIVE,ORGANIZATION_SCHEME} from '../dist/organization.js';
 import {nativeInventoryResult} from '../dist/queries.js';
 import {toolOutput} from '../dist/native-output.js';
 import {LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,catalogVersion,libraryConfigurationVersion,placeholderConfigurationVersion} from '../dist/libraries.js';
-import {verifyResidentCatalog,verifyResidentLibraries} from '../dist/resident-libraries.js';
+import {verifyLibraryChange,verifyLibrarySources,verifyResidentCatalog,verifyResidentLibraries} from '../dist/resident-libraries.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {ownProcessIdentity} from '../dist/lease-process.js';
@@ -67,19 +67,44 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
      const inventory=residentTaskInventory(before,req.args,taskOrder);
      Object.assign(data,inventory,{configurationVersion:taskConfigurationVersion(inventory),configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
     }
-    if(organizing||taskUpdate||taskCreate||taskAppend||taskReplace||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
+    const library=req.command==='add_library';
+    let libraryPlan,libraryPost;
+    if(library){
+     const catalog=n.captureCatalog(),inventory=n.captureLibraries(before,req.args,req.diskHash);
+     libraryPlan={catalog,references:{inventory,managed:n.managedLibraries(inventory)}};
+     await put('library-plan.json',libraryPlan);await put('library-predispatch.json',libraryPlan);
+     Object.assign(data,{projectId:req.args.projectId,managerId:req.args.managerId,installedIdentity:n.installed.identity,
+      installed:n.installed,catalogVersion:catalog.catalogVersion,before:inventory,beforeReferenceVersion:inventory.configurationVersion});
+    }
+    if(library||organizing||taskUpdate||taskCreate||taskAppend||taskReplace||['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property'].includes(req.command)){
      if(req.args.expectedResidentVersion!==version){status='conflict';Object.assign(data,{firstError:{dispatched:false},secondaryErrors:[],recoverableRejection:true});}
      else {
       await put('checkpoint.json',{request:req,state:before,diskHash:req.diskHash,residentVersion:version});await put('predispatch.json',{state:before,diskHash:req.diskHash});
       const patch=req.args.literalPatch;
-      if(taskUpdate&&!taskChanges.length||moving&&req.args.sourceParentId===req.args.targetParentId||req.command==='change'&&req.args.implementation===before.nodes[req.args.objectId].implementation&&req.args.declaration===before.nodes[req.args.objectId].declaration||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
+      if(library&&libraryPlan.references.managed.length||taskUpdate&&!taskChanges.length||moving&&req.args.sourceParentId===req.args.targetParentId||req.command==='change'&&req.args.implementation===before.nodes[req.args.objectId].implementation&&req.args.declaration===before.nodes[req.args.objectId].declaration||patch&&patch.declarationHash===digest(before.nodes[OBJ].declaration)){
        await put('no-op.json',{requestHash:hash(req),stateHash:hash(d),unchanged:true});Object.assign(data,{noOp:true,persistedToProject:false,persistedToWorkingCopy:false});
+       if(library){
+        const finalRead={state:structuredClone(n.state),diskHash:digest(await fs.readFile(file))};
+        if(n.fault==='noop-source')finalRead.state.nodes[OBJ].implementation+='changed';
+        if(n.fault==='noop-disk')finalRead.diskHash='c'.repeat(64);
+        if(n.fault!=='noop-missing')await put('library-after.json',finalRead);
+        Object.assign(data,{changed:false,after:data.before,referenceVersion:data.beforeReferenceVersion});
+       }
        if(moving)Object.assign(data,verifyOrganizationChange(before,before,req.args,true));
        if(taskUpdate)Object.assign(data,verifyTaskUpdate(before,before,req.args,taskOrder));
       }else{
        const struct=req.command==='add_struct_field',plan=struct?planStructField(before.nodes[OBJ].declaration,'ST_Config',req.args):null;
-       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:taskCreate?'create-task':taskAppend?'append-task-call':taskReplace?'replace-task-call':taskUpdate?'update-task-config':organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
-       if(taskReplace)await simulateTaskReplace(n,req,before,put,data);
+       await put('dispatch.json',{operationId:req.operationId,requestId:req.requestId,action:library?'add-library':taskCreate?'create-task':taskAppend?'append-task-call':taskReplace?'replace-task-call':taskUpdate?'update-task-config':organizing?(moving?'move-object':'create-folder'):req.command==='create_property'?'create-property':req.command==='change'&&req.args.objectType==='property_get'?'replace-get-text':req.command==='change'&&req.args.objectType==='property_set'?'replace-set-text':req.command==='create_method'?'create-method':req.command==='change'&&req.args.objectType==='method'?'replace-method-text':req.command==='create_pou'?'create-pou':req.command==='create_declaration'?'create-declaration':struct?'add-struct-field':patch?req.args.action:'replace-implementation',...(struct?{insertion:{...plan.range,text:plan.after}}:{})});
+       if(library){
+        const manager=n.state.nodes[req.args.managerId];
+        manager.directLibraries.push({id:'123',name:n.installed.displayName,namespace:n.installed.defaultNamespace,
+         is_placeholder:false,is_managed:true,system_library:false,optional:false,qualified_only:false});
+        if(n.openLibraryOnAdd)n.state.openedProjects['77']={handle:77,path:n.installed.repositoryFile,library:true,primary:false};
+        const inventory=n.captureLibraries(n.state,req.args,req.diskHash);
+        libraryPost={inventory,managed:n.managedLibraries(inventory)};
+        await put('library-added.json',libraryPost);
+        Object.assign(data,{changed:true,noOp:false,addedReference:inventory.references.at(-1),referenceVersion:inventory.configurationVersion});
+       }else if(taskReplace)await simulateTaskReplace(n,req,before,put,data);
        else if(taskCreate||taskAppend)await simulateTaskBinding(n,req,before,put,data);
        else if(taskUpdate){
         for(const [field,value] of taskChanges){
@@ -183,6 +208,12 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         }
         const returned={requestHash:hash(req),callHash:hash(call),returned:true};if(n.fault!=='save-return-missing')await put('save-returned.json',returned);
         const newHash=digest(await fs.readFile(file)),first={state:structuredClone(n.state),dirtyBefore:false,dirtyAfter:false,diskHash:newHash},second=structuredClone(first);
+        if(library){
+         data.after={...libraryPost.inventory,diskHash:newHash};
+         first.libraryEvidence={...libraryPost,inventory:data.after};second.libraryEvidence=structuredClone(first.libraryEvidence);
+         if(n.fault==='saved-library-identity')second.libraryEvidence.managed[0].repositoryFile='other.library';
+         if(n.fault==='saved-library-handle')second.state.openedProjects['77'].path=path.resolve('different.library');
+        }
         if(taskCreate||taskAppend||taskReplace){first.taskContext=await readJson(path.join(req.directory,'task-context.json'));second.taskContext=structuredClone(first.taskContext);}
         if(n.fault==='saved-controller')second.taskContext.controller.version='changed after save';
         if(n.fault==='saved-call-id'){
@@ -772,6 +803,129 @@ async function libraryFixture(t,reverse=false){
  };
  return f;
 }
+async function addLibraryFixture(t){
+ const id=randomUUID(),installed={displayName:'数学, 1.0 (试验)',company:'试验',title:'数学',version:'1.0',defaultNamespace:'MATH',repositoryFile:path.resolve('数学.library')};
+ const entry={identity:hash(Object.values(installed)),...installed};
+ const f=await fixture(t,{prepareState(s){
+  s.nodes[id]={...s.nodes[OBJ],objectId:id,parentId:APP,path:['Application','Library Manager'],nativeTypeId:'adb5cb65-8e1d-4a00-b70a-375ea27582f3',
+   directLibraries:[],declaration:null,implementation:null,embeddedObjectTypes:[]};
+ }});
+ f.n.installed=entry;
+ f.n.captureCatalog=()=>{
+  const c={identityScheme:'installed-libraries-v1',entries:[entry],repositories:[['system','repo']],failures:[],total:1,enumerationComplete:true};
+  return {...c,catalogVersion:catalogVersion(c)};
+ };
+ f.n.captureLibraries=(s,a,diskHash)=>{
+  const m=s.nodes[id],references=m.directLibraries.map((fields,i)=>({index:i,parentIndex:null,managerId:id,managerPath:m.path,order:i,
+   path:[...m.path,'references',String(i)],rawFields:fields,unavailableFields:[],resolutionStatus:'unknown',resolutionBasis:'getter',installedStatus:'not-queried'}));
+  const c={projectId:a.projectId,applicationId:APP,targetKind:'application',projectPath:s.projectPath,applicationPath:s.nodes[APP].path,diskHash,
+   managers:[{managerId:id,path:m.path,nativeTypeId:m.nativeTypeId,enumerationComplete:true,capturedReferences:references.length,unavailableFields:[]}],references,
+   scope:{description:'Fixture direct references',maxReferences:a.maxReferences,capturedReferences:references.length,enumerationComplete:true,fieldReadComplete:true,truncated:false,enumerationFailures:[]},
+   unavailableMetadata:[],limitations:[],referenceVersionScheme:LIB_CONFIG_SCHEME,placeholderVersionScheme:LIB_PLACEHOLDER_SCHEME};
+  return {...c,configurationVersion:libraryConfigurationVersion(c),placeholderConfigurationVersion:placeholderConfigurationVersion(c)};
+ };
+ f.n.managedLibraries=inv=>inv.references.map(()=>({...installed}));
+ async function evidence(){
+  const refs=await f.call('library_inspect',schemas.library_inspect.parse(f.target));
+  const cat=await f.call('library_catalog',schemas.library_catalog.parse({detailIdentity:entry.identity}));
+  assert.equal(refs.status,'succeeded',JSON.stringify(refs));assert.equal(cat.status,'succeeded',JSON.stringify(cat));
+  return {...f.target,managerId:id,expectedDiskHash:refs.data.diskHash,referenceOperationId:refs.operationId,
+   expectedReferenceVersion:refs.data.configurationVersion,catalogOperationId:cat.operationId,expectedCatalogVersion:cat.data.catalogVersion,
+   installedIdentity:entry.identity,expectedNamespace:entry.defaultNamespace};
+ }
+ return {...f,evidence,add:(a,requestId)=>f.call('library_reference_add',schemas.library_reference_add.parse({...a,requestId}))};
+}
+test('resident library addition saves once, confirms the exact ManagedLib without a second add and closes through EOF',async t=>{
+ const f=await addLibraryFixture(t);f.n.openLibraryOnAdd=true;
+ const prior=await f.evidence(),changed=await f.add(prior,'add-math');
+ assert.equal(changed.status,'succeeded',JSON.stringify(changed));assert.equal(changed.data.changed,true);
+ assert.equal(changed.data.after.references.length,1);assert.equal(changed.data.before.references.length,0);
+ assert.equal(changed.data.saved,true);assert.equal(changed.data.reopened,false);
+ assert.equal(changed.data.diskHash,digest(await fs.readFile(f.file)));assert.equal(changed.data.addedReference.rawFields.namespace,'MATH');
+ const view=toolOutput(changed).structuredContent;outputSchemas.library_reference_add.parse(view);
+ const status=await f.call('operation_status',{operationId:changed.operationId});assert.deepEqual(toolOutput(status).structuredContent,view);
+ assert.equal((await f.add(prior,'add-math')).operationId,changed.operationId);
+ const current=await f.evidence(),again=await f.add(current,'confirm-math');
+ assert.equal(again.status,'succeeded',JSON.stringify(again));assert.equal(again.data.noOp,true);
+ assert.equal(again.data.saved,false);assert.equal(again.data.referenceVersion,current.expectedReferenceVersion);
+ assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[1,1,0]);
+ await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
+ assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,7);
+});
+test('resident library add cannot confirm an exact repeat with missing or changed final readback',async t=>{
+ for(const fault of ['noop-missing','noop-source','noop-disk'])await t.test(fault,async t=>{
+  const f=await addLibraryFixture(t);
+  assert.equal((await f.add(await f.evidence(),'initial')).status,'succeeded');
+  const current=await f.evidence();f.n.fault=fault;
+  const result=await f.add(current,'repeat');
+  assert.equal(result.status,'unknown',JSON.stringify(result));
+  const directory=f.n.requests.at(-1).directory;
+  const failure=await readJson(path.join(directory,'service-verification-failed.json'));
+  assert.match(failure.firstError.message,/final project state or disk/);
+  assert.equal((await readJson(path.join(directory,'result.json'))).data.noOp,true);
+  for(const name of ['dispatch','save-call','service-verification'])assert.equal(await readJson(path.join(directory,name+'.json')),undefined);
+  assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[1,1,0]);
+ });
+});
+test('resident library add requires both authorizing queries on this version before dispatch',async t=>{
+ const f=await addLibraryFixture(t),a=await f.evidence();
+ for(const [edit,code] of [
+  [{referenceOperationId:a.catalogOperationId},'LIBRARY_REFERENCE_EVIDENCE'],[{catalogOperationId:a.referenceOperationId},'INSTALLED_LIBRARY_EVIDENCE'],
+  [{expectedReferenceVersion:'a'.repeat(64)},'LIBRARY_REFERENCE_EVIDENCE'],[{expectedCatalogVersion:'b'.repeat(64)},'INSTALLED_LIBRARY_EVIDENCE'],
+  [{expectedNamespace:'other'},'INSTALLED_LIBRARY_EVIDENCE'],[{expectedDiskHash:'0'.repeat(64)},'LIBRARY_DISK_CHANGED']
+ ]){
+  const rejected=await f.add({...a,...edit},randomUUID());assert.equal(rejected.error?.code,code,JSON.stringify(rejected));
+ }
+ assert.equal(f.n.requests.length,3);assert.deepEqual([f.n.writes,f.n.saves],[0,0]);
+});
+test('resident library add leaves changed saved identity and missing save receipt unconfirmed',async t=>{
+ for(const fault of ['saved-library-identity','save-receipt-missing','saved-library-handle'])await t.test(fault,async t=>{
+  const f=await addLibraryFixture(t),a=await f.evidence();f.n.fault=fault;f.n.openLibraryOnAdd=fault==='saved-library-handle';
+  const r=await f.add(a,fault);assert.equal(r.status,'unknown',JSON.stringify(r));assert.deepEqual([f.n.writes,f.n.saves],[1,1]);
+  assert.equal((await f.add(a,fault)).operationId,r.operationId);assert.equal(f.n.requests.length,4);
+ });
+});
+test('resident library add rejects altered source receipts and changes outside the exact reference',async t=>{
+ const f=await addLibraryFixture(t),a=await f.evidence(),added=await f.add(a,'verify-add');
+ assert.equal(added.status,'succeeded',JSON.stringify(added));
+ const req=f.n.requests.at(-1),dir=req.directory;
+ const sources=()=>verifyLibrarySources(req,dir,f.n.intent.launchId,f.identity);
+ await sources();
+ for(const [id,name,change] of [
+  [a.referenceOperationId,'request',o=>{o.launchId=randomUUID();}],
+  [a.catalogOperationId,'result',o=>{o.data.catalogInventory.entries[0].repositoryFile='other.library';}],
+  [a.catalogOperationId,'completed',o=>{o.resultHash='e'.repeat(64);}],
+  [a.referenceOperationId,'service-verification',o=>{o.sequence++;}]
+ ]){
+  const file=path.join(path.dirname(dir),id,name+'.json'),original=await fs.readFile(file),value=JSON.parse(original);
+  change(value);await fs.writeFile(file,JSON.stringify(value));
+  try{await assert.rejects(sources);}finally{await fs.writeFile(file,original);}
+ }
+ const before=await readJson(path.join(dir,'before.json')),after=await readJson(path.join(dir,'after.json'));
+ const check=image=>verifyLibraryChange(req,before,image,dir,added.data,true);
+ await check(after);
+ const opened=structuredClone(after);
+ opened.state.openedProjects['77']={handle:77,path:f.n.installed.repositoryFile,primary:false,library:true};
+ await check(opened);
+ for(const mutate of [
+  s=>{s.openedProjects['77'].path=path.resolve('another-version.library');},
+  s=>{s.openedProjects['77'].primary=true;},
+  s=>{s.openedProjects['77'].library=false;},
+  s=>{s.openedProjects['78']={...s.openedProjects['77'],handle:78};},
+  s=>{s.openedProjects[String(s.projectHandle)].path='different.project';},
+  s=>{s.nodes[OBJ].implementation+='outside the library manager';}
+ ]){
+  const bad=structuredClone(opened);mutate(bad.state);
+  await assert.rejects(check(bad),/Unrelated project state/);
+ }
+ for(const change of [
+  s=>{s.nodes[OBJ].implementation+='other';},
+  s=>{s.openedProjects['1']={handle:1,path:'unexpected.library',library:true,primary:false};},
+  s=>{s.nodes[a.managerId].directLibraries[0].namespace='OTHER';}
+ ]){
+  const modified=structuredClone(after);change(modified.state);await assert.rejects(check(modified));
+ }
+});
 test('resident installed catalog keeps global input, fresh versions, exact rows and public refusals through EOF',async t=>{
  const f=await fixture(t),rows=[];
  const row=(title)=>{const fields=[title+', 1','厂商',title,'1','',title+'.library'];return {identity:hash(fields),displayName:fields[0],company:fields[1],title,version:'1',defaultNamespace:'',repositoryFile:fields[5]};};

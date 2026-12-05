@@ -10,6 +10,7 @@ import {sameProcess,validProcessIdentity,type ProcessProbe} from './lease-proces
 import {replySchema} from './contracts.js';
 import {residentDependencies,residentHash,residentVersion,verifyResidentResult} from './resident.js';
 import {verifyTaskBindingState} from './resident-tasks.js';
+import {checkUnsavedLibraryAdd,libraryScopeRequest,type LibraryScopeRow} from './resident-library-pending.js';
 import {SAVE_POLICY} from './resident-save.js';
 import {earlyOpenCandidate,earlyOwnership,closedServiceShutdown,continuedEarlyOpen,type EarlyOpenProof,type ContinuedOpen} from './resident-early-open.js';
 import {checkOwnership,closedApplicationBinding,type ReadPendingOperations} from './resident-reopen.js';
@@ -136,20 +137,27 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  if(changed&&!earlyOpenCandidate(op))fail('original saved file identity/version changed');
  const replace=op.tool==='task_call_replace'&&op.status==='unknown',taskEdit=replace||op.tool==='task_call_append'&&op.status==='unknown';
  const edit=replace?'replace':'append';
- const member=(o:Operation)=>o.bridge?.launchId===launch||taskEdit&&o.project?.sessionId===s.sessionId;
+ const libraryAdd=op.tool==='library_reference_add'&&op.status==='unknown',sessionCoverage=taskEdit||libraryAdd;
+ const member=(o:Operation)=>o.bridge?.launchId===launch||sessionCoverage&&o.project?.sessionId===s.sessionId;
  const all=await readOperations(),rows=all.filter(member);
- if(rows.length!==exit.lastSequence||replace&&rows.length!==replaceSequence.length||!rows.some(o=>o.operationId===op.operationId))fail('operation coverage differs');
+ if(rows.length!==exit.lastSequence||replace&&rows.length!==replaceSequence.length||libraryAdd&&rows.length!==5||!rows.some(o=>o.operationId===op.operationId))fail('operation coverage differs');
+ const libraryRows:LibraryScopeRow[]=[];
+ const reference=libraryAdd?rows.find(r=>r.operationId===op.args.referenceOperationId):undefined;
+ if(libraryAdd&&(!hash(intent.libraryReaderHash)||modules.libraryReaderHash!==intent.libraryReaderHash))fail('native library reader binding differs');
  const queueNames=async()=> (await fs.readdir(root)).filter(n=>/^request-.*\.json$/.test(n)).sort();
  const expected=Array.from({length:rows.length},(_,i)=>`request-${i+1}.json`).sort();
  if(!eq(await queueNames(),expected))fail('queue coverage differs');
  const sequences=new Set<number>(),evidenceNames=new Map<string,string[]>();let earlyProof:EarlyOpenProof|undefined,legacyRecheck:(()=>Promise<void>)|undefined;const predecessorRechecks:(()=>Promise<void>)[]=[];
  let taskBaseline:string|undefined,replaceOpen:any,firstTaskRead:any;
  for(const row of rows){
-  const ipc=store.file('ipc/'+row.operationId),owned=ownedProject(row,earlyOpenCandidate(row)?[]:projects);
+  const ipc=store.file('ipc/'+row.operationId);
+  // The global catalog has no projectId input. Its accepted resident row
+  // carries the session binding; the five-request proof checks the native file and launch.
+  const owned=libraryAdd&&row.tool==='library_catalog'?row.project:ownedProject(row,earlyOpenCandidate(row)?[]:projects);
   const entries=await fs.readdir(ipc,{withFileTypes:true});
   evidenceNames.set(ipc,entries.map(e=>e.name).sort());
   if(entries.some(e=>e.isSymbolicLink()||e.isDirectory()))fail('operation evidence aliases or nested requests unsupported');
-  if(row.resident!==true||owned.projectId!==s.projectId||owned.sessionId!==s.sessionId||row.ownerPid!==op.ownerPid||!eq(row.ownerIdentity,op.ownerIdentity)||
+  if(row.resident!==true||owned?.projectId!==s.projectId||owned.sessionId!==s.sessionId||row.ownerPid!==op.ownerPid||!eq(row.ownerIdentity,op.ownerIdentity)||
    row.bridge?.launchId!==launch||row.bridge?.pid!==identity.pid||pathKey(row.bridge?.directory??'')!==pathKey(ipc)||pathKey(await fs.realpath(ipc))!==pathKey(ipc)||
    row.fingerprint!==digest(canonical({tool:row.tool,args:row.args}))||all.filter(o=>o.requestId===row.requestId).length!==1||
    !['succeeded','conflict','unknown'].includes(row.status)||!replySchema.safeParse(row.response).success||row.response?.status!==row.status||row.response?.operationId!==row.operationId||row.response?.requestId!==row.requestId||
@@ -162,8 +170,9 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
   const command=(taskEdit?taskCommands:commands)[row.tool];
   const expectedArgs=taskEdit&&row.tool==='project_structure'?{...row.args,applicationId:row.project?.applicationId}:
    taskEdit&&row.tool===op.tool?{...row.args,expectedResidentVersion:row.project?.residentVersion}:row.args;
+  const bound=libraryAdd?libraryScopeRequest(row,req,args,reference,s):command&&req?.command===command&&eq(args,expectedArgs);
   if(!req||req.operationId!==row.operationId||req.requestId!==row.requestId||req.requestFingerprint!==row.fingerprint||req.launchId!==launch||
-   req.command!==command||!command||!eq(args,expectedArgs)||!Number.isSafeInteger(req.sequence)||req.sequence<1||req.sequence>rows.length||sequences.has(req.sequence)||
+   !bound||!Number.isSafeInteger(req.sequence)||req.sequence<1||req.sequence>rows.length||sequences.has(req.sequence)||
    pathKey(req.directory??'')!==pathKey(ipc)||pathKey(req.projectPath??'')!==pathKey(s.workingPath)||req.fileIdentity!==intent.originalFileId||req.diskHash!==s.diskHash||
    !Array.isArray(req.leases)||req.leases.length!==2||!eq(req.leases,req.args.residentLeases)||req.leases.some((x:any)=>!x||!path.isAbsolute(x.path??'')||!hash(x.sha256))||
    pathKey(req.leases[0].path)!==pathKey(store.file('service.lock'))||pathKey(req.leases[1].path)!==pathKey(store.sourceLock(s.workingPath)))fail('request/file/argument binding differs');
@@ -176,6 +185,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
    !eq(completion,{launchId:launch,sequence:req.sequence,processIdentity:native,requestHash:rh,resultHash:residentHash(result)})||
    check?.passed!==true||check.launchId!==launch||check.sequence!==req.sequence||check.requestHash!==rh||check.resultHash!==residentHash(result)||!eq(check.processIdentity,identity)||check.processState!=='running'||check.exitRequiredForRequest!==false||check.diskHash!==s.diskHash)fail('request completion/service binding differs');
   const state=before?.state,opened=state?.openedProjects,primary=opened?.[String(state?.projectHandle)];
+  if(libraryAdd)libraryRows[req.sequence-1]={row,req,result,before,ipc,names:evidenceNames.get(ipc)!};
   if(taskEdit){
    const last=req.sequence===exit.lastSequence,first=req.sequence===1;
    if((req.command==='inspect')!==first||(['task_call_append','task_call_replace'].includes(req.command))!==last||(row.operationId===op.operationId)!==last||
@@ -223,10 +233,11 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
    Object.entries<any>(opened).some(([k,v])=>!v||!Number.isSafeInteger(v.handle)||String(v.handle)!==k||typeof v.path!=='string'||typeof v.primary!=='boolean'||typeof v.library!=='boolean'||(v!==primary&&(v.primary||!v.library))))fail('native project ownership incomplete');
  }
  if(replace)checkReplaceOpening(replaceOpen,firstTaskRead,s.applicationId!);
+ if(libraryAdd)await checkUnsavedLibraryAdd(libraryRows,op,s,intent,identity,read);
  const recheck=async()=>{
   await gone(identity.pid,identity);await gone(op.ownerPid!,op.ownerIdentity);
   if(!eq(await queueNames(),expected)||!eq(await fileIdentity(s.workingPath),current)||
-   !eq((await readOperations(launch,taskEdit?s:undefined,taskEdit)).filter(member),rows))fail('launch coverage/file/operations changed during assessment');
+   !eq((await readOperations(launch,sessionCoverage?s:undefined,sessionCoverage)).filter(member),rows))fail('launch coverage/file/operations changed during assessment');
   for(const [ipc,names] of evidenceNames)if(!eq((await fs.readdir(ipc)).sort(),names))fail('operation evidence coverage changed during assessment');
   if(legacyRecheck)await legacyRecheck();
   for(const check of predecessorRechecks)await check();
@@ -242,5 +253,5 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  // turn an ended historical read into a global freeze after a new-session edit.
  // Without that complete handoff, the original file must still be unchanged.
  if(changed&&!continuedBy&&!context.proofOnly)fail('original saved file identity/version changed without verified successor');
- return {basis:taskEdit?'resident-ended-unsaved-task-'+edit+'-v1; current unchanged file identity; outcome remains unknown':earlyProof?.ownershipBasis==='legacy-fixed-control-flow'?'resident-closed-legacy-first-read-v1; legacy-fixed-control-flow inference, no raw native values; explicit fresh open only; old outcome remains unknown':earlyProof?'resident-closed-first-read-v1; explicit fresh open only; old outcome remains unknown':'resident-ended-launch-binding-v1; current unchanged file identity; outcome remains unknown',recheck,earlyProof,continuedBy};
+ return {basis:libraryAdd?'resident-ended-unsaved-library-add-v1; current unchanged file identity; outcome remains unknown':taskEdit?'resident-ended-unsaved-task-'+edit+'-v1; current unchanged file identity; outcome remains unknown':earlyProof?.ownershipBasis==='legacy-fixed-control-flow'?'resident-closed-legacy-first-read-v1; legacy-fixed-control-flow inference, no raw native values; explicit fresh open only; old outcome remains unknown':earlyProof?'resident-closed-first-read-v1; explicit fresh open only; old outcome remains unknown':'resident-ended-launch-binding-v1; current unchanged file identity; outcome remains unknown',recheck,earlyProof,continuedBy};
 }

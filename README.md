@@ -4,7 +4,9 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.62.0 候选版，共 38 项工具。在已打开的工程中，可用 `library_catalog` 过滤本机已安装库、翻页，并按条目身份读取指定版本的详情。直接 MCP 和 DSH CLI 分别查询了含 1012 条记录的本机仓库，两次查询均为零修改、零保存、零编译。[本机已安装库目录查询与验收](docs/resident-library-catalog-0620.md)
+main 当前为 0.63.0 候选版，共 38 项工具。在常驻工程中，可用 `library_reference_add` 将本机已安装库的指定版本添加为当前 Application 的直接引用。添加后自动保存到原路径一次，工程保持打开。重新查询后确认已有完全相同的引用时，重复请求的添加和保存次数均为零。[添加直接引用与两端验收](docs/resident-library-reference-add-0630.md)
+
+在已打开的工程中，可用 `library_catalog` 过滤本机已安装库、翻页，并按条目身份读取指定版本的详情。直接 MCP 和 DSH CLI 分别查询了含 1012 条记录的本机仓库，两次查询均为零修改、零保存、零编译。[本机已安装库目录查询与验收](docs/resident-library-catalog-0620.md)
 
 在已打开的工程中，可用 `library_inspect` 分页查看当前 Application 各库管理器的直接引用，并按同一清单版本读取字段原文。两份 AM610 工程各实读 17 条直接引用，均核对了 `#IoStandard` 的解析说明“设备解析”，全程零修改、零保存、零编译。[常驻库查询与两端验收](docs/resident-library-inspect-0610.md)
 
@@ -34,7 +36,7 @@ main 当前为 0.62.0 候选版，共 38 项工具。在已打开的工程中，
 | 阅读和编写 ST | 读取声明和实现，按名称或文本搜索。可创建根级 ST 程序、函数、功能块、全局变量表（GVL）和限定类型声明。 |
 | 查看和编辑变量 | 查声明、源码初值及限定的 ST 静态用法。可编辑普通 BOOL、DINT、TIME 变量及受支持的结构体初始化成员。 |
 | 编写方法和属性 | 在 Application 根普通 ST 功能块下创建直接 PUBLIC 方法（无返回值或 DINT）及 PUBLIC DINT 属性。默认创建只读 Get，显式可读写时创建 Get 和 Set。功能块移入 Application 直接文件夹后，常驻模式仍可按原 GUID 读改既有 Method、Get 和 Set。 |
-| 管理库引用 | 常驻工程可分页查看直接引用并读取字段原文。批处理模式另支持查看本机已安装库、添加指定版本的直接引用，以及按限定条件设置或清除普通占位符的应用级覆盖。 |
+| 管理库引用 | 常驻和批处理均可查询本机已安装库、分页查看工程直接引用及字段原文，并添加指定版本的直接引用。批处理还可按限定条件设置或清除普通占位符的应用级覆盖。 |
 | 配置任务 | 常驻工程可读回任务配置和有序 PROGRAM 调用，修改已有周期任务的周期或优先级。常驻和批处理均可在已支持的 AM610 配置下新建普通周期任务并绑定首个根级 ST PROGRAM，也可向已有任务末尾追加调用，或原位替换一条调用并保留备注。替换的新旧程序都须是同一 Application 下可唯一识别的根级 ST PROGRAM。 |
 | 检查设备与 I/O | 只读查看设备描述、工程内可读的设备参数和连接器。已有 I/O 映射查询限于已验 AM610 的 `HIGH_SPEED_IO` 连接器 2。 |
 
