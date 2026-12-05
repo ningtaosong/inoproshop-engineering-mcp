@@ -4,7 +4,7 @@ import unittest
 import test_resident_task_create as create
 from test_resident_core import APP, OBJ, OTHER, c
 
-LEAVES=['41000000-0000-4000-8000-00000000000'+str(i) for i in range(4)]
+LEAVES=['41000000-0000-4000-8000-00000000000'+str(i) for i in range(6)]
 REMARK=u'第二条：保留此备注'
 
 class TaskReplaceCases(unittest.TestCase):
@@ -42,12 +42,17 @@ class TaskReplaceCases(unittest.TestCase):
         self.task['calls'][index]=[name,comment]
         if self.fault=='partial':raise ValueError('native replace changed name then failed')
         selected=LEAVES[index]
-        new_id=LEAVES[3] if self.fault=='new-target-leaf' else selected
+        new_id=LEAVES[3] if self.fault in ('new-target-leaf','all-fresh') else selected
         del self.nodes[selected]
         self.nodes[new_id]=c.task_call_node(self.task,name,new_id)
         if self.fault=='wrong-parent':self.nodes[new_id]['parentId']=APP
-        if self.fault=='changed-neighbor':
-            row=self.nodes.pop(LEAVES[0]);self.nodes[LEAVES[3]]=dict(row,objectId=LEAVES[3])
+        if self.fault=='all-fresh':
+            for i,new in [(0,LEAVES[4]),(2,LEAVES[5])]:
+                self.nodes[new]=dict(self.nodes.pop(LEAVES[i]),objectId=new)
+        if self.fault=='crossed-ids':
+            a,b=LEAVES[0],LEAVES[2]
+            self.nodes[a],self.nodes[b]=dict(self.nodes[b],objectId=a),dict(self.nodes[a],objectId=b)
+        if self.fault=='neighbor-source':self.nodes[LEAVES[0]]['implementation']='unexpected'
         if self.fault=='comment':self.task['calls'][index][1]=''
         if self.fault=='order':self.task['calls'].reverse()
         if self.fault=='old-program':self.nodes[OTHER]['implementation']+='changed'
@@ -65,7 +70,7 @@ class TaskReplaceCases(unittest.TestCase):
         return self.f.call('task_call_replace',a)
 
     def test_single_native_replacement_preserves_neighbors_and_source(self):
-        for fault in (None,'new-target-leaf'):
+        for fault in (None,'new-target-leaf','all-fresh'):
             self.setUp();self.fault=fault
             original=copy.deepcopy(self.f.native.state)
             result=self.request();self.assertEqual(result['status'],'succeeded',result)
@@ -79,6 +84,9 @@ class TaskReplaceCases(unittest.TestCase):
             del original['nodes'][LEAVES[1]]
             oid=LEAVES[3] if fault else LEAVES[1]
             original['nodes'][oid]=c.task_call_node(self.task,'Logic',oid)
+            if fault=='all-fresh':
+                for i,new in [(0,LEAVES[4]),(2,LEAVES[5])]:
+                    original['nodes'][new]=dict(original['nodes'].pop(LEAVES[i]),objectId=new)
             self.assertEqual(self.f.native.state,original)
 
     def test_exact_original_row_definitions_and_current_version_required(self):
@@ -94,7 +102,7 @@ class TaskReplaceCases(unittest.TestCase):
         self.assertEqual((len(self.dispatches),self.f.native.saves),(0,0))
 
     def test_partial_call_or_unrelated_changes_freeze_and_missing_receipt_keeps_real_count(self):
-        for fault in ('partial','wrong-parent','changed-neighbor','comment','order','old-program','watchdog','controller',
+        for fault in ('partial','wrong-parent','crossed-ids','neighbor-source','comment','order','old-program','watchdog','controller',
                       'saved-ide','saved-guid','save-receipt.json'):
             self.setUp();self.fault=fault
             if fault=='save-receipt.json':self.f.failure=fault

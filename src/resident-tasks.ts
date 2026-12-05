@@ -93,6 +93,17 @@ function callLeaves(state:any,taskId:string){
   return byName;
 }
 
+function alignTaskCallLeaves(expected:any,before:any,after:any,id:string,rename?:{from:string,to:string}){
+  const task=before.nodes[id],prior=callLeaves(before,id),current=callLeaves(after,id);
+  for(const [name] of task.calls){
+    const old=prior.get(name),label=rename&&rename.from===name?rename.to:name,next=current.get(label);
+    if(!next||(next.objectId!==old.objectId&&Object.hasOwn(before.nodes,next.objectId)))
+      throw Error('Refreshed task call leaf has no unique original');
+    delete expected.nodes[old.objectId];
+    expected.nodes[next.objectId]=callNode(task,label,next.objectId);
+  }
+}
+
 function rootProgram(state:any,inventory:any,id:string,hash:string){
   const p=residentObject(state,id,inventory.applicationId),label=p.path.at(-1).toLowerCase();
   if(state.nodes[id].parentId!==inventory.applicationId||p.contentHash!==hash||
@@ -127,14 +138,10 @@ export function verifyTaskBindingState(before:any,after:any,a:any,order:string[]
     id=a.taskId;
     const old=rootProgram(before,prior,a.oldProgramId,a.expectedOldProgramHash);
     if(!validReplacement(prior,a,old,p))throw Error('Original call or replacement PROGRAM differs');
-    const priorLeaf=callLeaves(before,id).get(a.expectedCall[0]),currentLeaf=callLeaves(after,id).get(label);
-    if(!priorLeaf||!currentLeaf||(currentLeaf.objectId!==priorLeaf.objectId&&Object.hasOwn(before.nodes,currentLeaf.objectId)))
-      throw Error('Selected call leaf identity differs');
+    alignTaskCallLeaves(expected,before,after,id,{from:a.expectedCall[0],to:label});
     const row=[label,a.expectedCall[1]],orderIndex=a.expectedCallOrder;
     const task=expected.nodes[id];
     task.calls[orderIndex]=row;
-    delete expected.nodes[priorLeaf.objectId];
-    expected.nodes[currentLeaf.objectId]=callNode(task,label,currentLeaf.objectId);
     if(!same(expected,after))throw Error('Replacement changed other calls or project state');
     return {prior,aid,cfg,config,id,p,label,orderIndex,oldProgram:old};
   }else if(creating){
@@ -157,16 +164,7 @@ export function verifyTaskBindingState(before:any,after:any,a:any,order:string[]
     if(!taskCallInventoryView(prior)||cyclic.rawCalls.some(([name]:string[])=>
       !/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(name)||name.split('.').at(-1)!.toLowerCase()===label.toLowerCase()))
       throw Error('Incomplete call inventory, unresolved name or existing target');
-    const priorLeaves=callLeaves(before,id),currentLeaves=callLeaves(after,id);
-    for(const [name,old] of priorLeaves){
-      if(Object.hasOwn(after.nodes,old.objectId))continue;
-      const current=currentLeaves.get(name);
-      if(!current||Object.hasOwn(before.nodes,current.objectId))
-        throw Error('Refreshed task call leaf has no unique original');
-      delete expected.nodes[old.objectId];
-      const newId=current.objectId;
-      expected.nodes[newId]={...old,objectId:newId};
-    }
+    alignTaskCallLeaves(expected,before,after,id);
   }
   const extra=Object.keys(after.nodes).filter(k=>!Object.hasOwn(expected.nodes,k));
   if(extra.length!==1)throw Error('Expected a single new call node');

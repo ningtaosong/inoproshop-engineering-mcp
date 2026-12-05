@@ -901,20 +901,21 @@ def task_call_leaves(state,task):
             raise Rejection('Task call proxy is not a plain native leaf')
     return by_name
 
-def retained_call_ids(before,after,oid):
-    # The IDE can replace existing call leaves during pous.add. The ordered
-    # tuples, including comments, are compared separately in task_bound_state.
-    prior=task_call_leaves(before,before['nodes'][oid])
+def retained_call_ids(before,after,oid,renamed=None):
+    # Both pous.add and pous.replace can recreate the target task's call proxies.
+    task=before['nodes'][oid]
+    prior=task_call_leaves(before,task)
     current=task_call_leaves(after,after['nodes'][oid])
     nodes=dict(before['nodes'])
-    for name,old in prior.items():
-        key=old['objectId']
-        if key in after['nodes']:continue
-        if name not in current or current[name]['objectId'] in before['nodes']:
+    for name,_ in task['calls']:
+        key=prior[name]['objectId']
+        label=renamed[1] if renamed and name==renamed[0] else name
+        if label not in current:raise ValueError('Missing retained task call leaf')
+        new=current[label]['objectId']
+        if new!=key and new in before['nodes']:
             raise ValueError('Refreshed task call leaf has no unique original')
         del nodes[key]
-        new=current[name]['objectId']
-        nodes[new]=dict(old,objectId=new)
+        nodes[new]=task_call_node(task,label,new)
     return dict(before,nodes=nodes)
 
 def task_bound_state(period,bound,oid,program):
@@ -928,13 +929,8 @@ def task_bound_state(period,bound,oid,program):
 
 def task_replaced_state(before,after,args,name):
     oid=args['taskId'];previous=args['expectedCall']
-    old=task_call_leaves(before,before['nodes'][oid])[previous[0]]['objectId']
-    current=task_call_leaves(after,after['nodes'][oid])[name]['objectId']
-    if current!=old and current in before['nodes']:raise ValueError('Replacement call leaf reused another identity')
-    expected=copy.deepcopy(before);task=expected['nodes'][oid]
+    expected=copy.deepcopy(retained_call_ids(before,after,oid,(previous[0],name)));task=expected['nodes'][oid]
     task['calls'][args['expectedCallOrder']]=[name,previous[1]]
-    del expected['nodes'][old]
-    expected['nodes'][current]=task_call_node(task,name,current)
     if expected!=after:raise ValueError('Replacement changed other calls or project state')
     return expected
 

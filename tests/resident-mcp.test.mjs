@@ -823,9 +823,13 @@ async function simulateTaskReplace(n,req,before,put,data){
  delete s.nodes[leaf.objectId];
  const id=n.fault==='stable-target'?leaf.objectId:randomUUID();
  s.nodes[id]={...leaf,objectId:id,path:[...task.path,label]};
- if(n.fault==='neighbor-guid'){
-  const prior=Object.values(s.nodes).find(r=>r.parentId===a.taskId&&r.path.at(-1)==='Last'),next=randomUUID();
-  delete s.nodes[prior.objectId];s.nodes[next]={...prior,objectId:next};
+ if(n.fault==='all-fresh'||n.fault==='crossed-ids'){
+  const neighbors=task.calls.filter((_,i)=>i!==1).map(([name])=>Object.values(s.nodes).find(r=>r.parentId===a.taskId&&r.path.at(-1)===name));
+  for(const prior of neighbors)delete s.nodes[prior.objectId];
+  neighbors.forEach((prior,i)=>{
+   const next=n.fault==='all-fresh'?randomUUID():neighbors[1-i].objectId;
+   s.nodes[next]={...prior,objectId:next};
+  });
  }
  if(n.fault==='remark')task.calls[1][1]='';
  if(n.fault==='old-source')s.nodes[a.oldProgramId].implementation+='modified';
@@ -838,7 +842,7 @@ async function simulateTaskReplace(n,req,before,put,data){
   before:prior,afterReplace:after,after,replacedCall:{order:1,oldProgramId:a.oldProgramId,programId:a.programId,previousRaw:original,raw},
   configurationVersion:v,taskConfigurationVersion:v,configurationVersionScheme:'task-configuration-v1',configurationOnly:true,runtimeObserved:false});
 }
-for(const fault of [null,'stable-target'])test('resident task replace preserves neighboring calls and completes EOF '+fault,async t=>{
+for(const fault of [null,'stable-target','all-fresh'])test('resident task replace preserves neighboring calls and completes EOF '+fault,async t=>{
  const {f,args}=await taskCreateFixture(t,'replace');f.n.fault=fault;
  const result=await f.call('task_call_replace',schemas.task_call_replace.parse(args));
  assert.equal(result.status,'succeeded',JSON.stringify(result));outputSchemas.task_call_replace.parse(result);
@@ -856,7 +860,7 @@ for(const fault of [null,'stable-target'])test('resident task replace preserves 
  await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
  assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,6);
 });
-for(const fault of ['neighbor-guid','remark','old-source','bound-version','ide-version','saved-controller','saved-call-id','save-receipt-missing']){
+for(const fault of ['crossed-ids','remark','old-source','bound-version','ide-version','saved-controller','saved-call-id','save-receipt-missing']){
  test('resident task replace rejects '+fault,async t=>{
   const {f,args}=await taskCreateFixture(t,'replace');f.n.fault=fault;
   const r=await f.call('task_call_replace',args);assert.equal(r.status,'unknown',JSON.stringify(r));
