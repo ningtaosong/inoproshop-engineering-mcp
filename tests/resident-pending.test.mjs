@@ -57,7 +57,7 @@ test('an unsaved append cannot exclude a same-session operation that claims anot
  assert.deepEqual(await tree(c.env.dataDir),original);
 });
 
-for(const tool of ['task_call_replace','library_reference_add'])test(tool+' without its original read sequence remains globally blocked',async t=>{
+for(const tool of ['task_call_replace','library_reference_add','library_placeholder_resolve'])test(tool+' without its original read sequence remains globally blocked',async t=>{
  const c=await fixture(t),op=c.op;
  op.tool=tool;
  op.fingerprint=digest(canonical({tool:op.tool,args:op.args}));
