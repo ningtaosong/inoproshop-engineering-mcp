@@ -523,7 +523,7 @@ export class EngineeringService {
       if(s.lastStateOperationId!==op.operationId) {
         const track=op.resident&&this.statusProgress?.id===op.operationId;
         if(track)statusBefore=structuredClone(r);
-        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
+        const residentWrite=op.resident&&(['pou_create','declaration_create','method_create','property_create','code_apply_change','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add','library_placeholder_resolve'].includes(op.tool)||op.tool==='variable_edit'&&residentVariableCommands.has(op.args.action));
         if(residentWrite){
           await this.store.acquire(s.sourcePath);
           await assertNotIsolated(this.store,s.projectId,[s.sourcePath,s.workingPath]);
@@ -1051,7 +1051,7 @@ export class EngineeringService {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
     const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
-      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',library_reference_add:'add_library',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
+      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',library_reference_add:'add_library',library_placeholder_resolve:'resolve_placeholder',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
       object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
       declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
     } as Record<string,string>)[op.tool];
@@ -1150,7 +1150,7 @@ export class EngineeringService {
       throw new DomainError('conflict','TARGET_MISMATCH','projectId / applicationId 与受管理会话不匹配');
     await this.store.acquire(s.sourcePath);
     // 身份已在受理和执行前双重核对；记录执行当时的编译证据，供晚到结果独立核对。
-    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
+    if(['pou_create','declaration_create','method_create','property_create','folder_create','object_move','task_config_update','task_create','task_call_append','task_call_replace','library_reference_add','library_placeholder_resolve'].includes(op.tool)&&s.sessionMode==='resident'&&op.project.residentVersion!==s.residentVersion)
       throw new DomainError('conflict',op.tool.toUpperCase()+'_VERSION_CHANGED','排队期间常驻版本变化，请重新列出当前工程对象');
     op.project={...s};await this.publishProgress(op);
     if(op.tool==='property_create'){
