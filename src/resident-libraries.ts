@@ -5,6 +5,7 @@ import {catalogResult,completeLibraryInventory,completePlaceholderInventory,LIB_
 import type {ProcessIdentity} from './lease-process.js';
 import {boundNativeReply} from './native-output.js';
 import {residentDependencies,residentHash,residentVersion,verifyResidentCompletion} from './resident.js';
+import {checkOwnership} from './resident-reopen.js';
 import {canonical,digest,pathKey,readJson} from './storage.js';
 
 const equal=(a:unknown,b:unknown)=>canonical(a)===canonical(b);
@@ -290,7 +291,48 @@ async function verifyPlaceholderChange(plan:any,before:any,after:any,a:any,row:a
     beforePlaceholderVersion:original.placeholderConfigurationVersion,placeholderVersion:inventory.placeholderConfigurationVersion}};
 }
 
-async function verifyPlaceholderClear(plan:any,before:any,after:any,a:any,directory:string,read:typeof readJson){
+async function verifyClearHandleRead(request:any,before:any,after:any,old:any,cleared:any,directory:string,read:typeof readJson,result:any){
+  const opened=before.state.openedProjects,remaining=after.state.openedProjects;
+  const removed=Object.keys(opened).filter(k=>!Object.hasOwn(remaining,k)),added=Object.keys(remaining).filter(k=>!Object.hasOwn(opened,k));
+  if(removed.length!==1||added.length!==1||old.explicit_redirection!==old.effective_resolution||
+     cleared.effective_resolution!==old.default_resolution||cleared.resolution_info!=='设备解析')
+    throw Error('Unexpected library handle change during placeholder clear');
+  const proof=await read(path.join(directory,'clear-handle-read.json')),requestHash=residentHash(request);
+  if(proof?.requestHash!==requestHash||proof.diskHash!==request.diskHash||!equal(proof.state,after.state)||after.diskHash!==proof.diskHash)
+    throw Error('Clear catalog read differs from the request, project state or disk');
+  const ref=proof.ownershipRecord,match=/^ownership-(\d{4,})\.json$/.exec(ref?.name);
+  if(!match)throw Error('Clear catalog ownership receipt missing');
+  const ordinal=Number(match[1]),root=path.resolve(directory,'../../resident',request.launchId);
+  if(!Number.isSafeInteger(ordinal)||ordinal<1||ref.name!=='ownership-'+String(ordinal).padStart(4,'0')+'.json')throw Error('Invalid clear catalog ownership ordinal');
+  const [owner,intent,start]=await Promise.all([read(path.join(directory,ref.name)),read(path.join(root,'intent.json')),read(path.join(root,'process-start.json'))]);
+  if(residentHash(owner)!==ref.sha256||intent.launchId!==request.launchId||start.launchId!==request.launchId)
+    throw Error('Clear catalog ownership binding differs');
+  const {pid,startId}=start.processIdentity;
+  checkOwnership(owner,ordinal,request,{requestHash,processIdentity:{pid,startId}},intent,after.state);
+  if(result&&!equal(result.residentEvidence.ownershipRecords[ordinal-1],ref))throw Error('Clear catalog owner differs from completed request');
+  const catalog=proof.catalog;
+  verifyCatalogInventory(catalog);
+  if(!catalog.enumerationComplete)throw Error('Incomplete installed catalog during placeholder clear');
+  const kept={...opened};delete kept[removed[0]];
+  const paths=[];
+  for(const [table,key,display,version] of [[opened,removed[0],old.explicit_redirection,'3.5.7.0'],[remaining,added[0],cleared.effective_resolution,'3.5.11.0']] as const){
+    const h=table[key],file=h.path;
+    if(!path.isAbsolute(file)||String(h.handle)!==key||!equal(h,{handle:Number(key),path:file,library:true,primary:false})||
+       Object.values<any>(table).filter(p=>pathKey(p.path)===pathKey(file)).length!==1)
+      throw Error('Clear requires a unique ordinary library handle');
+    const rows=catalog.entries.filter((r:any)=>r.displayName===display);
+    const byFile=catalog.entries.filter((r:any)=>path.isAbsolute(r.repositoryFile)&&pathKey(r.repositoryFile)===pathKey(file));
+    if(rows.length!==1||!equal(rows,byFile)||rows[0].company!=='CAA Technical Workgroup'||rows[0].title!=='CAA Mathematics'||
+       rows[0].version!==version||rows[0].defaultNamespace!=='MATH')throw Error('Clear installed library identity or path differs');
+    paths.push(pathKey(file));
+  }
+  kept[added[0]]=remaining[added[0]];
+  if(paths[0]===paths[1]||!equal(kept,remaining))throw Error('Other open project changed during placeholder clear');
+  return residentHash(proof);
+}
+
+async function verifyPlaceholderClear(plan:any,before:any,after:any,request:any,directory:string,read:typeof readJson,result:any){
+  const a=request.args;
   const original=plan.references,inventory=original.inventory,nodes=before.state.nodes;
   verifyDirectInventory(inventory,before,a);
   const target=clearTarget(inventory,a,true),manager=nodes[a.managerId],app=nodes[a.applicationId];
@@ -309,12 +351,18 @@ async function verifyPlaceholderClear(plan:any,before:any,after:any,a:any,direct
   for(const key of ['explicit_redirection','is_redirected','effective_resolution','resolution_info'])fields[key]=cleared.rawFields[key];
   const refs=[...inventory.references];refs[target.index]={...target,rawFields:fields,resolutionStatus:cleared.resolutionStatus};
   const direct=[...manager.directLibraries];direct[target.order]=fields;
+  let openedProjects=before.state.openedProjects;
+  const handleProof:Record<string,string>={};
+  if(!equal(openedProjects,after.state.openedProjects)){
+    handleProof.clearHandleReadHash=await verifyClearHandleRead(request,before,after,target.rawFields,fields,directory,read,result);
+    openedProjects=after.state.openedProjects;
+  }
   if(!equal(post.target,cleared)||!equal(post.context,original.context)||!equal(post.resolution,resolution)||
      !equal(post.inventory,{...inventory,references:refs,configurationVersion:post.inventory.configurationVersion,
        placeholderConfigurationVersion:post.inventory.placeholderConfigurationVersion})||
-     !equal(after.state,{...before.state,nodes:{...nodes,[a.managerId]:{...manager,directLibraries:direct}}}))
+     !equal(after.state,{...before.state,openedProjects,nodes:{...nodes,[a.managerId]:{...manager,directLibraries:direct}}}))
     throw Error('Unrelated state or native resolution changed during placeholder clear');
-  return {inventory:post.inventory,fields:{cleared:true,buildApplicable:false,placeholderReferenceId:a.placeholderReferenceId,
+  return {inventory:post.inventory,fields:{...handleProof,cleared:true,buildApplicable:false,placeholderReferenceId:a.placeholderReferenceId,
     targetBefore:target,targetImmediate:cleared,targetAfter:cleared,resolution,
     beforePlaceholderVersion:inventory.placeholderConfigurationVersion,placeholderVersion:post.inventory.placeholderConfigurationVersion}};
 }
@@ -329,7 +377,7 @@ export async function verifyLibraryChange(request:any,before:any,after:any,direc
   let inventory=inv,fields={};
   if(request.command==='clear_placeholder'){
     if(!changed)throw Error('Clear requires an existing explicit override');
-    ({inventory,fields}=await verifyPlaceholderClear(plan,before,after,a,directory,read));
+    ({inventory,fields}=await verifyPlaceholderClear(plan,before,after,request,directory,read,result));
   }else{
     if(!plan.catalog||plan.catalog.enumerationComplete!==true||plan.catalog.catalogVersion!==a.expectedCatalogVersion)
       throw Error('Library catalog predispatch evidence differs');

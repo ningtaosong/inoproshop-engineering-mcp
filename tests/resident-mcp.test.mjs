@@ -54,7 +54,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
     const before=structuredClone(n.state),d=deps(before),version=hash({dependencies:d,diskHash:req.diskHash}),put=(name,v)=>exclusiveJson(path.join(req.directory,name),v);
     await put('before.json',{state:before,diskHash:req.diskHash});
     const data={applications:[{applicationId:APP,path:before.nodes[APP].path}],applicationId:APP,projectPath:intent.projectPath,projectHandle:0,snapshot:hash(d),residentVersion:version,diskHash:req.diskHash,sessionMode:'resident',saved:false,reopened:false,closed:false,saveCalls:0,compileCalls:0,closeCalls:0,exitCalls:0,memoryModified:false,memoryEditsInSession:n.writes};
-    let status='succeeded';
+    let status='succeeded',clearOwner;
     const organizing=['create_folder','move_object'].includes(req.command),moving=req.command==='move_object';
     const taskUpdate=req.command==='task_update',taskCreate=req.command==='task_create',taskAppend=req.command==='task_call_append',taskReplace=req.command==='task_call_replace',taskChanges=[];
     const taskOrder=Object.keys(before.nodes);
@@ -106,7 +106,21 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         const manager=n.state.nodes[req.args.managerId];
         if(clearing){
          Object.assign(manager.directLibraries[libraryPlan.target.order],{explicit_redirection:null,is_redirected:false,
-          effective_resolution:'device-selected version',resolution_info:'设备解析'});
+          effective_resolution:n.clearCatalog?clearDefault:'device-selected version',resolution_info:'设备解析'});
+         if(n.clearCatalog){
+          delete n.state.openedProjects['81'];
+          n.state.openedProjects['82']={handle:82,path:n.clearCatalog.entries.find(r=>r.version==='3.5.11.0').repositoryFile,library:true,primary:false};
+          const owner={scheme:'resident-public-ownership-v1',ordinal:1,operationId:req.operationId,requestId:req.requestId,sequence:req.sequence,
+           launchId:req.launchId,requestHash:hash(req),processIdentity:{pid:identity.pid,startId:identity.startId},projectPath:req.projectPath,
+           projectHandle:0,scriptHash:intent.scriptHash,coreHash:intent.coreHash,nativeValidation:{passed:true,error:null},
+           attempts:{open:1,read:++ownershipReads,replace:++ownershipWrites,build:0},
+           raw:{returned:n.state.openedProjects['0'],primary:n.state.openedProjects['0'],all:Object.values(n.state.openedProjects),readErrors:[]}};
+          clearOwner={name:'ownership-0001.json',sha256:hash(owner)};await put(clearOwner.name,owner);
+          const proof={requestHash:hash(req),catalog:n.clearCatalog,ownershipRecord:clearOwner,state:structuredClone(n.state),diskHash:req.diskHash};
+          if(n.fault==='clear-catalog-disk')proof.diskHash='b'.repeat(64);
+          if(n.fault!=='missing-clear-catalog')await put('clear-handle-read.json',proof);
+          data.clearHandleReadHash=hash(proof);
+         }
         }else if(resolving){
          Object.assign(manager.directLibraries[libraryPlan.target.order],{explicit_redirection:n.installed.displayName,is_redirected:true,
           effective_resolution:n.installed.displayName,resolution_info:'占位符重定向解析'});
@@ -317,6 +331,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
     }
     if(n.fault==='wrong-path')data.path=['wrong'];if(n.fault==='saved')data.saved=true;if(n.fault==='list-row')data.objects=[];if(n.fault==='embedded-mismatch')data.embeddedObjectTypes=[ST];
     data.residentEvidence={launchId:intent.launchId,sequence:req.sequence,processIdentity:{pid:identity.pid,startId:identity.startId},requestHash:hash(req),requestCompleted:true,ideExitRequested:false};
+    if(clearOwner)data.residentEvidence.ownershipRecords=[clearOwner];
     if(readReceipts){
      const entered={launchId:intent.launchId,requestHash:hash(req),processIdentity:data.residentEvidence.processIdentity};
      await put('request-entered.json',entered);
@@ -866,17 +881,27 @@ function resolutionFromPage(f,ref,cat,expected){
   installedIdentity:f.n.installed.identity};
 }
 const clearDefault='CAA Mathematics, 3.5.11.0 (CAA Technical Workgroup)',clearOverride='CAA Mathematics, 3.5.7.0 (CAA Technical Workgroup)';
-async function clearFixture(t,hidden=false){
+async function clearFixture(t,hidden=false,switchHandles=false){
  const device=randomUUID(),logic=randomUUID();
  const f=await addLibraryFixture(t,true,(refs,entry,s)=>{
   Object.assign(refs[0],{name:'#CAA Mathematics',placeholder_name:'CAA Mathematics',default_resolution:clearDefault,
    explicit_redirection:clearOverride,is_redirected:true,effective_resolution:clearOverride,resolution_info:'application override'});
+  if(switchHandles)s.openedProjects['81']={handle:81,path:path.resolve('math-3.5.7.0.library'),primary:false,library:true};
   if(hidden)refs.unshift(...Array.from({length:32},(_,i)=>({...refs[0],name:'#Extra'+i,placeholder_name:'Extra'+i,id:String(i),namespace:'Extra'+i})));
   for(const n of Object.values(s.nodes))n.path=['AM610','Plc Logic',...n.path];
   s.nodes[APP].parentId=logic;
   s.nodes[device]={...s.nodes[APP],objectId:device,parentId:null,applicationId:null,path:['AM610'],nativeTypeId:'225bfe47-7336-4dbc-9419-4105a7c831fa'};
   s.nodes[logic]={...s.nodes[device],objectId:logic,parentId:device,nativeTypeId:randomUUID(),path:['AM610','Plc Logic']};
  });
+ if(switchHandles){
+  const entries=['3.5.7.0','3.5.11.0'].map(version=>{
+   const fields={displayName:version==='3.5.7.0'?clearOverride:clearDefault,company:'CAA Technical Workgroup',title:'CAA Mathematics',
+    version,defaultNamespace:'MATH',repositoryFile:path.resolve('math-'+version+'.library')};
+   return {identity:hash(Object.values(fields)),...fields};
+  }).sort((a,b)=>a.identity<b.identity?-1:1);
+  f.n.clearCatalog={identityScheme:'installed-libraries-v1',entries,repositories:[],failures:[],total:2,enumerationComplete:true};
+  f.n.clearCatalog.catalogVersion=catalogVersion(f.n.clearCatalog);
+ }
  f.n.clearEvidence=inventory=>{
   const target=inventory.references.find(r=>r.rawFields.id==='3607926379'),r=target.rawFields;
   return {inventory,target,context:{ideVersion:'1.9.1.6',controller:{type:4102,id:'10f4 0002',version:'3.5.11.11'},deviceId:device},
@@ -929,6 +954,41 @@ test('resident placeholder clear saves once and confirms original read, write an
  await closedFixture(f);const ended=retainedLifecycle(f);await ended.life.request('stdin-end');
  assert.deepEqual(ended.errors,[]);assert.equal(ended.events[2].data.operations.length,4);
  assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[1,1,0]);
+});
+test('resident placeholder clear binds switched files and the catalog read through save and normal EOF',async t=>{
+ const f=await clearFixture(t,false,true),page=await f.call('library_inspect',f.read),result=await f.clear(page,'clear-switch');
+ assert.equal(result.status,'succeeded',JSON.stringify(result));
+ const req=f.n.requests.at(-1),dir=req.directory;
+ const [before,after,record]=await Promise.all(['before','after','clear-handle-read'].map(n=>readJson(path.join(dir,n+'.json'))));
+ for(const fault of ['request','read-state','disk','owner','completed-owner','digest','version','duplicate-name','duplicate-path','catalog-gap']){
+  const proof=structuredClone(record),data=structuredClone(result.data);
+  const entries=proof.catalog.entries,entry=entries.find(r=>r.version==='3.5.11.0');
+  if(fault==='request')proof.requestHash='f'.repeat(64);
+  if(fault==='read-state')proof.state.nodes[OBJ].implementation+=' other';
+  if(fault==='disk')proof.diskHash='c'.repeat(64);
+  if(fault==='owner')proof.ownershipRecord.name='ownership-0002.json';
+  if(fault==='completed-owner')data.residentEvidence.ownershipRecords=[];
+  if(fault==='version')entry.version='4.0';
+  if(fault==='duplicate-name')entries.push({...entry,repositoryFile:path.resolve('another.library')});
+  if(fault==='duplicate-path')entries.push({...entry,displayName:'another'});
+  if(fault==='catalog-gap'){proof.catalog.failures.push({stage:'enumeration',reason:'aborted'});proof.catalog.enumerationComplete=false;}
+  for(const r of entries)r.identity=hash([r.displayName,r.company,r.title,r.version,r.defaultNamespace,r.repositoryFile]);
+  entries.sort((a,b)=>a.identity<b.identity?-1:1);proof.catalog.total=entries.length;proof.catalog.catalogVersion=catalogVersion(proof.catalog);
+  data.clearHandleReadHash=fault==='digest'?'0'.repeat(64):hash(proof);
+  await assert.rejects(verifyLibraryChange(req,before,after,dir,data,true,
+   file=>path.basename(file)==='clear-handle-read.json'?Promise.resolve(proof):readJson(file)),undefined,fault);
+ }
+ assert.equal((await f.clear(page,'clear-switch')).operationId,result.operationId);
+ assert.equal((await f.call('library_inspect',f.read)).status,'succeeded');
+ await closedFixture(f);const ended=retainedLifecycle(f);await ended.life.request('stdin-end');
+ assert.deepEqual(ended.errors,[]);assert.equal(ended.events[2].data.operations.length,4);
+ assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[1,1,0]);
+});
+for(const fault of ['missing-clear-catalog','clear-catalog-disk'])test('resident placeholder clear refuses save with '+fault,async t=>{
+ const f=await clearFixture(t,false,true);f.n.fault=fault;
+ const result=await f.clear(await f.call('library_inspect',f.read),'clear-bad-evidence');
+ assert.equal(result.status,'unknown');assert.equal(f.n.writes,1);assert.equal(f.n.saves,0);
+ assert.equal(await readJson(path.join(f.n.requests.at(-1).directory,'save-authorization.json')),undefined);
 });
 test('resident placeholder clear rejects altered native scope, whole state, saved evidence and derived output',async t=>{
  const f=await clearFixture(t),page=await f.call('library_inspect',f.read);

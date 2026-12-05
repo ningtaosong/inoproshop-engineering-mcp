@@ -168,6 +168,8 @@ class LibraryCases(unittest.TestCase):
             self.assertEqual(d['resolution']['loadedStatus'],'not-independently-verified')
             self.assertFalse(d['reopened']);self.assertFalse(d['buildApplicable'])
             self.assertEqual(self.evidence['save-read-first.json'],self.evidence['save-read-second.json'])
+            self.assertEqual(self.repo.calls,[])
+            self.assertNotIn('clear-handle-read.json',self.evidence)
             rejected=self.clear_request();self.assertEqual(rejected['status'],'conflict',rejected)
             self.assertEqual((self.writes,self.saves),(1,1));self.assertNotIn('dispatch.json',self.evidence)
 
@@ -186,6 +188,57 @@ class LibraryCases(unittest.TestCase):
             else:setattr(self.ref,{'managed':'is_managed','system':'system_library','qualified':'qualified_only','optional':'optional'}[fault],True)
             result=self.clear_request(**args);self.assertEqual(result['status'],'conflict',(fault,result))
             self.assertNotIn('dispatch.json',self.evidence);self.assertEqual((self.writes,self.saves),(0,0))
+
+    def test_clear_binds_the_two_distinct_installed_files_before_save(self):
+        def handle(key,file):
+            return type('Library',(),dict(handle=key,path=file,primary=False,library=True))()
+        for fault in ('ok','duplicate-display','duplicate-file','wrong-version','wrong-old','wrong-new','primary','extra',
+                      'unchanged-key','other-node','missing-owner','catalog-incomplete','getter-source','getter-disk','saved-drift'):
+            self.setUp();self.setup_clear(reader.CLEAR_DEFAULT)
+            rows=[];files=[]
+            for version,display in [('3.5.7.0',reader.CLEAR_OVERRIDE),('3.5.11.0',reader.CLEAR_DEFAULT)]:
+                lib=Installed();lib.displayname=display;lib.company='CAA Technical Workgroup';lib.title='CAA Mathematics'
+                lib.version=version;lib.default_namespace='MATH';lib.file=os.path.abspath('math-'+version+'.library')
+                rows.append(lib);files.append(lib.file)
+            repo=Repository(rows);repo.get_file_path=lambda lib:lib.file
+            if fault in ('duplicate-display','duplicate-file'):
+                extra=copy.copy(rows[1])
+                if fault=='duplicate-display':extra.file=os.path.abspath('another.library')
+                else:extra.displayname='Another library'
+                rows.append(extra)
+            if fault=='wrong-version':rows[1].version='3.5.7.0'
+            old=handle(81,os.path.abspath('wrong-old.library') if fault=='wrong-old' else files[0])
+            new=handle(81 if fault=='unchanged-key' else 82,os.path.abspath('wrong-new.library') if fault=='wrong-new' else files[1])
+            if fault=='primary':new.primary=True
+            self.adapter.projects.all.append(old)
+            self.adapter.observe_ownership=lambda raw:None if fault=='missing-owner' else dict(name='ownership-0001.json',sha256=c.digest(raw))
+            def capture():
+                result=reader.read_installed_inventory(repo,c.text_type)[0]
+                if fault=='catalog-incomplete':result['enumerationComplete']=False
+                if fault=='getter-source':self.app.children[0].textual_implementation.text+=' changed'
+                if fault=='getter-disk':self.disk='c'*64
+                return result
+            self.adapter.catalog_reader=capture
+            clear=self.ref.set_redirection
+            def switch(value):
+                clear(value);self.adapter.projects.all.remove(old);self.adapter.projects.all.append(new)
+                if fault=='extra':self.adapter.projects.all.append(handle(83,os.path.abspath('other.library')))
+                if fault=='other-node':self.app.children[0].textual_implementation.text+=' changed'
+            self.ref.set_redirection=switch
+            if fault=='saved-drift':
+                save=self.adapter.project.save
+                def drift():
+                    save();new.path=files[0]
+                self.adapter.project.save=drift
+            result=self.clear_request()
+            if fault=='ok':
+                self.assertEqual(result['status'],'succeeded',result)
+                proof=self.evidence['clear-handle-read.json']
+                self.assertEqual(repo.calls,[False]);self.assertEqual(proof['state'],self.evidence['after.json']['state'])
+                self.assertEqual(c.digest(proof),result['data']['clearHandleReadHash'])
+                self.assertEqual(self.evidence['save-read-first.json'],self.evidence['save-read-second.json'])
+            else:self.assertEqual(result['status'],'unknown',(fault,result))
+            self.assertEqual((self.writes,self.saves),(1,int(fault in ('ok','saved-drift'))),fault)
 
     def test_clear_preserves_partial_setter_and_rejects_unrelated_state_and_missing_save(self):
         for fault in ('partial','source','override','disk','save','saved-default'):
