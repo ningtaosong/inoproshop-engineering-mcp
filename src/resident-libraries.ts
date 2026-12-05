@@ -291,12 +291,7 @@ async function verifyPlaceholderChange(plan:any,before:any,after:any,a:any,row:a
     beforePlaceholderVersion:original.placeholderConfigurationVersion,placeholderVersion:inventory.placeholderConfigurationVersion}};
 }
 
-async function verifyClearHandleRead(request:any,before:any,after:any,old:any,cleared:any,directory:string,read:typeof readJson,result:any){
-  const opened=before.state.openedProjects,remaining=after.state.openedProjects;
-  const removed=Object.keys(opened).filter(k=>!Object.hasOwn(remaining,k)),added=Object.keys(remaining).filter(k=>!Object.hasOwn(opened,k));
-  if(removed.length!==1||added.length!==1||old.explicit_redirection!==old.effective_resolution||
-     cleared.effective_resolution!==old.default_resolution||cleared.resolution_info!=='设备解析')
-    throw Error('Unexpected library handle change during placeholder clear');
+async function verifyClearHandleRead(request:any,after:any,directory:string,read:typeof readJson,result:any){
   const proof=await read(path.join(directory,'clear-handle-read.json')),requestHash=residentHash(request);
   if(proof?.requestHash!==requestHash||proof.diskHash!==request.diskHash||!equal(proof.state,after.state)||after.diskHash!==proof.diskHash)
     throw Error('Clear catalog read differs from the request, project state or disk');
@@ -310,7 +305,14 @@ async function verifyClearHandleRead(request:any,before:any,after:any,old:any,cl
   const {pid,startId}=start.processIdentity;
   checkOwnership(owner,ordinal,request,{requestHash,processIdentity:{pid,startId}},intent,after.state);
   if(result&&!equal(result.residentEvidence.ownershipRecords[ordinal-1],ref))throw Error('Clear catalog owner differs from completed request');
-  const catalog=proof.catalog;
+  return proof;
+}
+
+export function verifyClearHandlePaths(opened:any,remaining:any,old:any,cleared:any,catalog:any){
+  const removed=Object.keys(opened).filter(k=>!Object.hasOwn(remaining,k)),added=Object.keys(remaining).filter(k=>!Object.hasOwn(opened,k));
+  if(removed.length!==1||added.length!==1||old.explicit_redirection!==old.effective_resolution||
+     cleared.effective_resolution!==old.default_resolution||cleared.resolution_info!=='设备解析')
+    throw Error('Unexpected library handle change during placeholder clear');
   verifyCatalogInventory(catalog);
   if(!catalog.enumerationComplete)throw Error('Incomplete installed catalog during placeholder clear');
   const kept={...opened};delete kept[removed[0]];
@@ -328,11 +330,10 @@ async function verifyClearHandleRead(request:any,before:any,after:any,old:any,cl
   }
   kept[added[0]]=remaining[added[0]];
   if(paths[0]===paths[1]||!equal(kept,remaining))throw Error('Other open project changed during placeholder clear');
-  return residentHash(proof);
 }
 
-async function verifyPlaceholderClear(plan:any,before:any,after:any,request:any,directory:string,read:typeof readJson,result:any){
-  const a=request.args;
+// Checks the direct references and all state except the separately verified open-handle table.
+export function verifyClearReferenceChange(plan:any,before:any,after:any,a:any,post:any){
   const original=plan.references,inventory=original.inventory,nodes=before.state.nodes;
   verifyDirectInventory(inventory,before,a);
   const target=clearTarget(inventory,a,true),manager=nodes[a.managerId],app=nodes[a.applicationId];
@@ -344,27 +345,29 @@ async function verifyPlaceholderClear(plan:any,before:any,after:any,request:any,
      !equal(original.target,target)||!equal(plan.target,target)||!equal(original.resolution,clearResolution(target))||
      inventory.placeholderConfigurationVersion!==a.expectedPlaceholderVersion)
     throw Error('Placeholder clear controller, owner or original override differs');
-  const post=await read(path.join(directory,'library-cleared.json'));
   verifyDirectInventory(post.inventory,after,a);
   const cleared=clearTarget(post.inventory,a,false),resolution=clearResolution(cleared);
   const fields={...target.rawFields};
   for(const key of ['explicit_redirection','is_redirected','effective_resolution','resolution_info'])fields[key]=cleared.rawFields[key];
   const refs=[...inventory.references];refs[target.index]={...target,rawFields:fields,resolutionStatus:cleared.resolutionStatus};
   const direct=[...manager.directLibraries];direct[target.order]=fields;
-  let openedProjects=before.state.openedProjects;
-  const handleProof:Record<string,string>={};
-  if(!equal(openedProjects,after.state.openedProjects)){
-    handleProof.clearHandleReadHash=await verifyClearHandleRead(request,before,after,target.rawFields,fields,directory,read,result);
-    openedProjects=after.state.openedProjects;
-  }
   if(!equal(post.target,cleared)||!equal(post.context,original.context)||!equal(post.resolution,resolution)||
      !equal(post.inventory,{...inventory,references:refs,configurationVersion:post.inventory.configurationVersion,
        placeholderConfigurationVersion:post.inventory.placeholderConfigurationVersion})||
-     !equal(after.state,{...before.state,openedProjects,nodes:{...nodes,[a.managerId]:{...manager,directLibraries:direct}}}))
+     !equal(after.state,{...before.state,openedProjects:after.state.openedProjects,nodes:{...nodes,[a.managerId]:{...manager,directLibraries:direct}}}))
     throw Error('Unrelated state or native resolution changed during placeholder clear');
-  return {inventory:post.inventory,fields:{...handleProof,cleared:true,buildApplicable:false,placeholderReferenceId:a.placeholderReferenceId,
+  return {inventory:post.inventory,fields:{cleared:true,buildApplicable:false,placeholderReferenceId:a.placeholderReferenceId,
     targetBefore:target,targetImmediate:cleared,targetAfter:cleared,resolution,
     beforePlaceholderVersion:inventory.placeholderConfigurationVersion,placeholderVersion:post.inventory.placeholderConfigurationVersion}};
+}
+
+async function verifyPlaceholderClear(plan:any,before:any,after:any,request:any,directory:string,read:typeof readJson,result:any){
+  const post=await read(path.join(directory,'library-cleared.json'));
+  const change=verifyClearReferenceChange(plan,before,after,request.args,post);
+  if(equal(before.state.openedProjects,after.state.openedProjects))return change;
+  const proof=await verifyClearHandleRead(request,after,directory,read,result);
+  verifyClearHandlePaths(before.state.openedProjects,after.state.openedProjects,plan.target.rawFields,post.target.rawFields,proof.catalog);
+  return {...change,fields:{...change.fields,clearHandleReadHash:residentHash(proof)}};
 }
 
 export async function verifyLibraryChange(request:any,before:any,after:any,directory:string,result:any,changed:boolean,read=readJson){

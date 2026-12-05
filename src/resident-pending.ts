@@ -138,14 +138,16 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  const replace=op.tool==='task_call_replace'&&op.status==='unknown',taskEdit=replace||op.tool==='task_call_append'&&op.status==='unknown';
  const edit=replace?'replace':'append';
  const libraryAdd=op.tool==='library_reference_add'&&op.status==='unknown',resolving=op.tool==='library_placeholder_resolve'&&op.status==='unknown';
- const libraryEdit=libraryAdd||resolving,sessionCoverage=taskEdit||libraryEdit;
+ const clearing=op.tool==='library_placeholder_clear'&&op.status==='unknown';
+ const libraryEdit=libraryAdd||resolving||clearing,sessionCoverage=taskEdit||libraryEdit;
  const member=(o:Operation)=>o.bridge?.launchId===launch||sessionCoverage&&o.project?.sessionId===s.sessionId;
  const all=await readOperations(),rows=all.filter(member);
  if(rows.length!==exit.lastSequence||replace&&rows.length!==replaceSequence.length||libraryEdit&&rows.length!==(resolving?6:5)||!rows.some(o=>o.operationId===op.operationId))fail('operation coverage differs');
  const libraryRows:LibraryScopeRow[]=[];
- const captureId=resolving?(await read(path.join(root,'request-2.json')))?.operationId:op.args.referenceOperationId;
+ const captureId=resolving||clearing?(await read(path.join(root,'request-2.json')))?.operationId:op.args.referenceOperationId;
  const reference=libraryEdit?rows.find(r=>r.operationId===captureId):undefined;
  if(libraryEdit&&(!hash(intent.libraryReaderHash)||modules.libraryReaderHash!==intent.libraryReaderHash))fail('native library reader binding differs');
+ if(clearing&&intent.coreHash!=='3c7a970f9e8b410a1f8d382c75e14c20fba423c022855ad07cc4f8a5def97b75')fail('original clear runtime differs');
  const queueNames=async()=> (await fs.readdir(root)).filter(n=>/^request-.*\.json$/.test(n)).sort();
  const expected=Array.from({length:rows.length},(_,i)=>`request-${i+1}.json`).sort();
  if(!eq(await queueNames(),expected))fail('queue coverage differs');
@@ -172,7 +174,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
   const command=(taskEdit?taskCommands:commands)[row.tool];
   const expectedArgs=taskEdit&&row.tool==='project_structure'?{...row.args,applicationId:row.project?.applicationId}:
    taskEdit&&row.tool===op.tool?{...row.args,expectedResidentVersion:row.project?.residentVersion}:row.args;
-  const bound=libraryEdit?libraryScopeRequest(row,req,args,reference,s,resolving):command&&req?.command===command&&eq(args,expectedArgs);
+  const bound=libraryEdit?libraryScopeRequest(row,req,args,reference,s,op.tool):command&&req?.command===command&&eq(args,expectedArgs);
   if(!req||req.operationId!==row.operationId||req.requestId!==row.requestId||req.requestFingerprint!==row.fingerprint||req.launchId!==launch||
    !bound||!Number.isSafeInteger(req.sequence)||req.sequence<1||req.sequence>rows.length||sequences.has(req.sequence)||
    pathKey(req.directory??'')!==pathKey(ipc)||pathKey(req.projectPath??'')!==pathKey(s.workingPath)||req.fileIdentity!==intent.originalFileId||req.diskHash!==s.diskHash||
@@ -235,7 +237,7 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
    Object.entries<any>(opened).some(([k,v])=>!v||!Number.isSafeInteger(v.handle)||String(v.handle)!==k||typeof v.path!=='string'||typeof v.primary!=='boolean'||typeof v.library!=='boolean'||(v!==primary&&(v.primary||!v.library))))fail('native project ownership incomplete');
  }
  if(replace)checkReplaceOpening(replaceOpen,firstTaskRead,s.applicationId!);
- if(libraryEdit)await checkUnsavedLibraryEdit(libraryRows,op,s,intent,identity,read);
+ if(libraryEdit)await checkUnsavedLibraryEdit(libraryRows,op,s,intent,identity,read,evidenceNames);
  const recheck=async()=>{
   await gone(identity.pid,identity);await gone(op.ownerPid!,op.ownerIdentity);
   if(!eq(await queueNames(),expected)||!eq(await fileIdentity(s.workingPath),current)||
@@ -255,5 +257,5 @@ export async function residentPendingScope(store:Store,op:Operation,s:Session,pr
  // turn an ended historical read into a global freeze after a new-session edit.
  // Without that complete handoff, the original file must still be unchanged.
  if(changed&&!continuedBy&&!context.proofOnly)fail('original saved file identity/version changed without verified successor');
- return {basis:libraryEdit?'resident-ended-unsaved-library-'+(resolving?'resolve':'add')+'-v1; current unchanged file identity; outcome remains unknown':taskEdit?'resident-ended-unsaved-task-'+edit+'-v1; current unchanged file identity; outcome remains unknown':earlyProof?.ownershipBasis==='legacy-fixed-control-flow'?'resident-closed-legacy-first-read-v1; legacy-fixed-control-flow inference, no raw native values; explicit fresh open only; old outcome remains unknown':earlyProof?'resident-closed-first-read-v1; explicit fresh open only; old outcome remains unknown':'resident-ended-launch-binding-v1; current unchanged file identity; outcome remains unknown',recheck,earlyProof,continuedBy};
+ return {basis:libraryEdit?'resident-ended-unsaved-library-'+(clearing?'clear':resolving?'resolve':'add')+'-v1; current unchanged file identity; outcome remains unknown':taskEdit?'resident-ended-unsaved-task-'+edit+'-v1; current unchanged file identity; outcome remains unknown':earlyProof?.ownershipBasis==='legacy-fixed-control-flow'?'resident-closed-legacy-first-read-v1; legacy-fixed-control-flow inference, no raw native values; explicit fresh open only; old outcome remains unknown':earlyProof?'resident-closed-first-read-v1; explicit fresh open only; old outcome remains unknown':'resident-ended-launch-binding-v1; current unchanged file identity; outcome remains unknown',recheck,earlyProof,continuedBy};
 }

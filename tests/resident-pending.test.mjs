@@ -1,6 +1,7 @@
 import {spawnSync} from 'node:child_process';
 import {earlyOwnership} from '../dist/resident-early-open.js';
 import {residentPendingScope} from '../dist/resident-pending.js';
+import {libraryScopeRequest} from '../dist/resident-library-pending.js';
 import {residentDisk} from '../dist/resident-saved.js';
 import {SAVE_POLICY,saveReady,saveAuthorization} from '../dist/resident-save.js';
 // Synthetic resident record shapes; never opens or edits a real project/ledger.
@@ -57,7 +58,19 @@ test('an unsaved append cannot exclude a same-session operation that claims anot
  assert.deepEqual(await tree(c.env.dataDir),original);
 });
 
-for(const tool of ['task_call_replace','library_reference_add','library_placeholder_resolve'])test(tool+' without its original read sequence remains globally blocked',async t=>{
+test('pending clear keeps the visible page and the original full capture as separate request bindings',()=>{
+ const tool='library_placeholder_clear',capture={operationId:'first',args:{maxReferences:2000},response:{data:{libraryCaptureHash:'capture'}}};
+ const row={tool,args:{referenceOperationId:'visible'},project:{residentVersion:'state'}};
+ const request={command:'clear_placeholder',sequence:5};
+ const args={...row.args,maxReferences:2000,expectedResidentVersion:'state',referenceCaptureHash:'capture'};
+ assert(libraryScopeRequest(row,request,args,capture,{},tool));
+ for(const changed of [{referenceOperationId:'first'},{referenceCaptureHash:'visible'},{expectedResidentVersion:'other'}]){
+  assert.equal(libraryScopeRequest(row,request,{...args,...changed},capture,{},tool),false);
+ }
+ assert.equal(libraryScopeRequest(row,{...request,sequence:4},args,capture,{},tool),false);
+});
+
+for(const tool of ['task_call_replace','library_reference_add','library_placeholder_resolve','library_placeholder_clear'])test(tool+' without its original read sequence remains globally blocked',async t=>{
  const c=await fixture(t),op=c.op;
  op.tool=tool;
  op.fingerprint=digest(canonical({tool:op.tool,args:op.args}));
