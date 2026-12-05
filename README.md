@@ -4,7 +4,9 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.60.0 候选版，共 38 项工具。在已验 AM610 工程中，常驻模式可将已有普通周期任务的一条调用原位替换为同一 Application 的另一个根级 ST PROGRAM。替换保留该行备注、相邻调用及任务配置，自动保存原路径一次，并保持工程打开。两端验收均独立读回任务和两个程序，再核对显式编译结果。[原位替换范围与两端验收](docs/resident-task-call-replace-0600.md)
+main 当前为 0.61.0 候选版，共 38 项工具。在已打开的工程中，可用 `library_inspect` 分页查看当前 Application 各库管理器的直接引用，并按同一清单版本读取字段原文。两份 AM610 工程各实读 17 条直接引用，均核对了 `#IoStandard` 的解析说明“设备解析”，全程零修改、零保存、零编译。[常驻库查询与两端验收](docs/resident-library-inspect-0610.md)
+
+在已验 AM610 工程中，常驻模式还可将已有普通周期任务的一条调用原位替换为同一 Application 的另一个根级 ST PROGRAM。替换保留该行备注、相邻调用及任务配置，自动保存原路径一次，并保持工程打开。[原位替换范围与两端验收](docs/resident-task-call-replace-0600.md)
 
 在已打开的 AM610 工程中，可在选定 Application 的任务配置下创建普通周期任务，并绑定同一 Application 已有的根级 ST PROGRAM 作为唯一首调用。周期为 1 至 60000 整数毫秒，优先级和看门狗保留工厂默认值。常驻工程也可查询任务配置，修改已有周期任务的周期或优先级。省略的字段保持原值，实际修改经读回后自动保存原路径一次，工程保持打开。同值请求不会写入或保存。周期与优先级均为配置值，实际运行情况需另行观测。[周期任务创建与两端验收](docs/resident-task-create-0580.md) · [已有周期任务配置](docs/resident-task-config-0570.md)
 
@@ -30,7 +32,7 @@ main 当前为 0.60.0 候选版，共 38 项工具。在已验 AM610 工程中�
 | 阅读和编写 ST | 读取声明和实现，按名称或文本搜索。可创建根级 ST 程序、函数、功能块、全局变量表（GVL）和限定类型声明。 |
 | 查看和编辑变量 | 查声明、源码初值及限定的 ST 静态用法。可编辑普通 BOOL、DINT、TIME 变量及受支持的结构体初始化成员。 |
 | 编写方法和属性 | 在 Application 根普通 ST 功能块下创建直接 PUBLIC 方法（无返回值或 DINT）及 PUBLIC DINT 属性。默认创建只读 Get，显式可读写时创建 Get 和 Set。功能块移入 Application 直接文件夹后，常驻模式仍可按原 GUID 读改既有 Method、Get 和 Set。 |
-| 管理库引用 | 查看已安装库和工程引用，添加指定版本的直接引用，设置或按限定条件清除普通占位符的应用级覆盖。 |
+| 管理库引用 | 常驻工程可分页查看直接引用并读取字段原文。批处理模式另支持查看本机已安装库、添加指定版本的直接引用，以及按限定条件设置或清除普通占位符的应用级覆盖。 |
 | 配置任务 | 常驻工程可读回任务配置和有序 PROGRAM 调用，修改已有周期任务的周期或优先级。常驻和批处理均可在已支持的 AM610 配置下新建普通周期任务并绑定首个根级 ST PROGRAM，也可向已有任务末尾追加调用，或原位替换一条调用并保留备注。替换的新旧程序都须是同一 Application 下可唯一识别的根级 ST PROGRAM。 |
 | 检查设备与 I/O | 只读查看设备描述、工程内可读的设备参数和连接器。已有 I/O 映射查询限于已验 AM610 的 `HIGH_SPEED_IO` 连接器 2。 |
 
@@ -221,7 +223,7 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 | 变量 | `variable_usages` | 查询指定声明在普通 ST 程序简单赋值中的静态用法，结果限于已检查且受支持的源码。 |
 | 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式可为根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。main 的 0.47.0 支持普通变量新增、初值替换和补写，范围含根级无子对象普通 ST 功能块已有的唯一普通输入、输出区。 |
 | 库 | `library_catalog` | 查询本机已安装的库、版本和厂商。 |
-| 库 | `library_inspect` | 查看工程实际引用的库，分别读取占位符的默认声明、显式覆盖和当前有效解析。 |
+| 库 | `library_inspect` | 在常驻或批处理模式下分页查看工程直接引用，分别读取占位符的默认声明、显式覆盖和当前有效解析。 |
 | 库 | `library_reference_add` | 将本机已安装库的指定版本添加为当前 Application 的直接引用。 |
 | 库 | `library_placeholder_resolve` | 为已有普通占位符设置应用级显式覆盖，指定要解析到的库版本。 |
 | 库 | `library_placeholder_clear` | 在已验 AM610 的 [CAA Mathematics 版本组合](docs/library-placeholder-clear.md)中清除应用级覆盖，保留占位符和默认声明。 |

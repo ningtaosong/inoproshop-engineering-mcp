@@ -1,5 +1,7 @@
 # InoProShop MCP 后续开发计划
 
+功能分支 `codex/resident-library-inspect` 已验证 0.61.0 常驻 `library_inspect`。两份独立 AM610 工程各实读 17 条直接引用，分别按页取完并核对了 `#IoStandard` 的字段原文；两端均零修改、零保存、零编译，正式服务正常退出。DSH 日常入口仍为 0.60.0。常驻期间查询本机已安装库目录 `library_catalog` 列入后续所需查询，库写入另行验收。[查询合同与实测结果](docs/resident-library-inspect-0610.md)
+
 0.60.0 已合入 main，并在两份独立 AM610 工程验证常驻 `task_call_replace`。MainTask 三条调用中仅替换第 2 条，原中文备注及两侧调用顺序保持，两端各保存一次并显式编译通过。DSH 有 17 次状态查询偏离提示规定的参数形式。当前 DSH 日常 CLI 已验证固定版 `0.60.0-910804607861`，保留 0.59.0 回退。下一项为常驻库管理，先做所需查询。[范围、实际工程结果与此前停止记录](docs/resident-task-call-replace-0600.md)
 
 ## 项目执行与独立复核约定（2026-11-30）

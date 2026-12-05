@@ -10,6 +10,8 @@ import {residentOrganization,verifyOrganizationChange} from '../dist/resident-or
 import {FOLDER_NATIVE,ORGANIZATION_SCHEME} from '../dist/organization.js';
 import {nativeInventoryResult} from '../dist/queries.js';
 import {toolOutput} from '../dist/native-output.js';
+import {LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,libraryConfigurationVersion,placeholderConfigurationVersion} from '../dist/libraries.js';
+import {verifyResidentLibraries} from '../dist/resident-libraries.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {ownProcessIdentity} from '../dist/lease-process.js';
@@ -226,6 +228,14 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
      if(n.fault==='extra-build')data.compileCalls=2;
     }
     if(['read','change','add_struct_field','set_initializer'].includes(req.command)&&status==='succeeded')Object.assign(data,readNativeFixture(n.state,req.args.objectId));
+    if(req.command==='libraries'){
+     const a=req.args;
+     if(!a.expectedVersion)n.libraryCapture={inventory:n.captureLibraries(before,a,req.diskHash),id:req.operationId};
+     const {inventory,id}=n.libraryCapture;
+     data.libraryInventory=inventory;data.libraryCaptureHash=hash(inventory);
+     data.readOrigin={kind:a.expectedVersion?'recorded-inventory':'ide',inventoryOperationId:id};
+     await put('library-after.json',{state:before,diskHash:req.diskHash});
+    }
     if(req.command==='structure'){
      const a=req.args;
      if(!a.expectedVersion){
@@ -734,6 +744,100 @@ test('autosave preserves and saves other current user-unsaved source without rev
  assert.equal(result.data.saveReceipt.scope,'all current unsaved project contents');
 });
 
+async function libraryFixture(t,reverse=false){
+ const ids=[randomUUID(),randomUUID()],names=['\u{10000}','\ue000'];
+ const fields={id:'1',name:'中文😀'.repeat(100),namespace:null,is_placeholder:false,is_managed:false,system_library:false,optional:false,qualified_only:false};
+ const f=await fixture(t,{prepareState(s){
+  ids.forEach((id,i)=>{s.nodes[id]={...s.nodes[OBJ],objectId:id,parentId:APP,path:[...s.nodes[APP].path,names[i]],nativeTypeId:'adb5cb65-8e1d-4a00-b70a-375ea27582f3',directLibraries:[fields],declaration:null,implementation:null,embeddedObjectTypes:[]};});
+ }});
+ f.n.captureLibraries=(s,a,disk)=>{
+  const inventory={projectId:a.projectId,applicationId:APP,targetKind:'application',projectPath:s.projectPath,applicationPath:s.nodes[APP].path,diskHash:disk,
+   managers:[],references:[],scope:{description:'fixture direct references',maxReferences:a.maxReferences,capturedReferences:2,enumerationComplete:true,fieldReadComplete:true,truncated:false,enumerationFailures:[]},
+   unavailableMetadata:[],limitations:[],referenceVersionScheme:LIB_CONFIG_SCHEME,placeholderVersionScheme:LIB_PLACEHOLDER_SCHEME};
+  for(const id of reverse?[...ids].reverse():ids){
+   const n=s.nodes[id];
+   const available=inventory.references.length<a.maxReferences;
+   inventory.managers.push({managerId:id,path:n.path,nativeTypeId:n.nativeTypeId,enumerationComplete:available,capturedReferences:Number(available),unavailableFields:[]});
+   if(!available){Object.assign(inventory.scope,{truncated:true,enumerationComplete:false});continue;}
+   inventory.references.push({index:inventory.references.length,parentIndex:null,managerId:id,managerPath:n.path,order:0,path:[...n.path,'references','0'],rawFields:fields,
+    unavailableFields:[],resolutionStatus:'unknown',resolutionBasis:'getter',installedStatus:'not-queried'});
+  }
+  inventory.scope.capturedReferences=inventory.references.length;
+  inventory.configurationVersion=libraryConfigurationVersion(inventory);inventory.placeholderConfigurationVersion=placeholderConfigurationVersion(inventory);
+  return inventory;
+ };
+ return f;
+}
+test('resident library pages, raw field delivery errors and status preserve normal EOF',async t=>{
+ const f=await libraryFixture(t),read=a=>f.call('library_inspect',schemas.library_inspect.parse({...f.target,limit:1,...a}));
+ const first=await read({});assert.equal(first.status,'succeeded',JSON.stringify(first));
+ const publicFirst=toolOutput(first).structuredContent;outputSchemas.library_inspect.parse(publicFirst);
+ assert.equal(publicFirst.data.references.length,1);assert.equal(publicFirst.data.references[0].rawFields.name,null);
+ assert.equal(publicFirst.data.references[0].fieldPreviews.name.complete,false);
+ const page=await read({expectedVersion:first.data.version,offset:1});assert.equal(page.data.readOrigin.inventoryOperationId,first.operationId);
+ const detail=await read({expectedVersion:first.data.version,fieldRead:{referenceIndex:0,field:'name',offset:0,limit:4}});
+ assert.equal(detail.data.fieldDetail.text,'中文😀');
+ for(const [args,code,status] of [
+  [{fieldRead:{referenceIndex:0,field:'namespace',offset:0,limit:4}},'LIBRARY_FIELD_UNAVAILABLE','unsupported'],
+  [{offset:3},'NATIVE_PAGE_OUT_OF_RANGE','conflict'],
+  [{fieldRead:{referenceIndex:0,field:'name',offset:3,limit:4}},'VALUE_OFFSET_INVALID','conflict']
+ ]){
+  const invalid=await read({expectedVersion:first.data.version,...args});
+  assert.equal(toolOutput(invalid).structuredContent.error.code,code);
+  const queried=await f.call('operation_status',{operationId:invalid.operationId});
+  assert.equal(toolOutput(queried).structuredContent.status,status);
+  assert.equal((await f.service.store.operation(invalid.operationId)).status,'succeeded');
+ }
+ assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[0,0,0]);
+ await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
+ assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,7);
+});
+test('resident library cap is shared across managers and a getter gap stays explicit',async t=>{
+ const f=await libraryFixture(t),capture=f.n.captureLibraries;
+ f.n.captureLibraries=(...args)=>{
+  const inventory=capture(...args),row=inventory.references[0];
+  row.unavailableFields.push({field:'name',reason:''});row.rawFields={...row.rawFields,name:null};
+  inventory.scope.fieldReadComplete=false;
+  inventory.configurationVersion=libraryConfigurationVersion(inventory);inventory.placeholderConfigurationVersion=placeholderConfigurationVersion(inventory);
+  return inventory;
+ };
+ const page=await f.call('library_inspect',schemas.library_inspect.parse({...f.target,maxReferences:1}));
+ assert.equal(page.status,'succeeded',JSON.stringify(page));
+ assert.deepEqual(page.data.managers.map(m=>m.capturedReferences),[1,0]);
+ assert.equal(page.data.page.total,null);assert.equal(page.data.scope.truncated,true);assert.equal(page.data.scope.fieldReadComplete,false);
+ assert.deepEqual(page.data.references[0].unavailableFields,[{field:'name',reason:''}]);
+ assert.equal(page.data.references[0].rawFields.name,null);
+});
+test('resident library continuation binds source, launch, original complete inventory and first state',async t=>{
+ const f=await libraryFixture(t),read=a=>f.call('library_inspect',schemas.library_inspect.parse({...f.target,...a}));
+ const first=await read({limit:1}),page=await read({offset:1,expectedVersion:first.data.version});
+ assert.equal(page.status,'succeeded',JSON.stringify(page));
+ const original=path.join(f.config.dataDir,'ipc',first.operationId),dir=path.join(f.config.dataDir,'ipc',page.operationId);
+ const [request,result,before]=await Promise.all(['request','result','before'].map(k=>readJson(path.join(dir,k+'.json'))));
+ for(const key of ['libraryCaptureHash','librarySourceOperationId']){
+  const changed=structuredClone(request);changed.args[key]=key==='libraryCaptureHash'?'0'.repeat(64):randomUUID();
+  await assert.rejects(verifyResidentLibraries(changed,result,dir,before),/inventory identity differs/);
+ }
+ for(const [file,change] of [
+  ['request',value=>{value.launchId=randomUUID();}],
+  ['result',value=>{value.data.libraryInventory.references[0].resolutionBasis='changed';}],
+  ['before',value=>{value.state.nodes[OBJ].implementation+=' ';}],
+  ['completed',value=>{value.sequence++;}]
+ ]){
+  const filename=path.join(original,file+'.json'),prior=await fs.readFile(filename),v=JSON.parse(prior);
+  const receipt=path.join(original,'service-verification.json'),oldReceipt=await fs.readFile(receipt),verified=JSON.parse(oldReceipt);
+  change(v);await fs.writeFile(filename,JSON.stringify(v));
+  if(file==='result'||file==='request'){verified[file+'Hash']=hash(v);await fs.writeFile(receipt,JSON.stringify(verified));}
+  try{await assert.rejects(verifyResidentLibraries(request,result,dir,before),/inventory no longer matches|completion\/request\/instance binding differs/);}
+  finally{await fs.writeFile(filename,prior);await fs.writeFile(receipt,oldReceipt);}
+ }
+ await verifyResidentLibraries(request,result,dir,before);
+});
+test('resident library manager and reference groups cannot be reordered with recomputed versions',async t=>{
+ const f=await libraryFixture(t,true);
+ const result=await f.call('library_inspect',schemas.library_inspect.parse(f.target));
+ assert.equal(result.status,'unknown');assert.equal(f.n.saves,0);
+});
 function retainedLifecycle(f){
  const events=[],errors=[],counts={status:0,release:0,close:0};
  const life=new ServiceLifecycle({stopAdmission:()=>f.service.stopAdmission(),drain:()=>f.service.drain(),observe:()=>f.channel.observe(),

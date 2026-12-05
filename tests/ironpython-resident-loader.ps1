@@ -27,14 +27,25 @@ module = types.ModuleType('resident_core')
 module.__dict__.update(core)
 sys.modules['resident_core'] = module
 
+reader_path = os.path.join(bridge, 'library_reference.py')
+with open(reader_path, 'rb') as stream:
+    reader_hash = hashlib.sha256(stream.read()).hexdigest()
+reader = resident_host.load_fixed(reader_path, reader_hash, 'inopro_library_reference')
+reader_module = types.ModuleType('library_reference')
+reader_module.__dict__.update(reader)
+sys.modules['library_reference'] = reader_module
+import test_resident_libraries as libraries
+assert libraries.reader.direct_library_inventory is reader['direct_library_inventory']
+print('Library reader SHA-256 %s' % reader_hash)
 import test_resident_organization as organization
 import test_resident_task_create as tasks
 import test_resident_task_call_append as append
 import test_resident_task_call_replace as replace
-for imported in (organization.c, tasks.c, append.c, replace.c):
+for imported in (libraries.c, organization.c, tasks.c, append.c, replace.c):
     assert imported.ResidentSession is core['ResidentSession']
     assert imported.NativeProjectAdapter is core['NativeProjectAdapter']
 suite = unittest.TestSuite()
+suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(libraries.LibraryCases))
 suite.addTest(organization.OrganizationCases('test_pages_are_bound_to_one_capture_and_complete_organization'))
 suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(tasks.TaskCreateCases))
 suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(append.TaskAppendCases))

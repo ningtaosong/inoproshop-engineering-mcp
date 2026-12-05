@@ -15,6 +15,7 @@ import {isMemberInitializerAction,planResidentInitializer,planMemberInitializerE
 import {PROPERTY_NATIVE,ACCESSOR_NATIVE} from './properties.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 import {FOLDER_NATIVE} from './organization.js';
+import {verifyResidentLibraries} from './resident-libraries.js';
 import {verifyOrganizationChange,verifyStructurePage} from './resident-organization.js';
 import {residentTaskInventory,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 import {taskConfigurationVersion} from './task-config.js';
@@ -167,6 +168,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  if(before.diskHash!==request.diskHash)throw Error('Disk changed between dispatch and native read');
  let final=before.state,finalDeps=deps,finalDisk=before.diskHash;
  if(request.command==='build'){final=await verifyResidentBuild(request,data,directory,before,version);finalDeps=residentDependencies(final);}
+ if(request.command==='libraries')await verifyResidentLibraries(request,result,directory,before);
  if(request.command==='structure')await verifyStructurePage(request,result,directory,before);
  if(request.command==='tasks'){
   const inventory=residentTaskInventory(before.state,request.args,await readJson(path.join(directory,'task-order.json')));
@@ -282,7 +284,7 @@ export class ResidentChannel {
   const original=await fs.stat(project,{bigint:true});this.originalFileId=`${original.dev}:${original.ino}`;
   this.launchId=randomUUID();this.root=path.join(this.config.dataDir,'resident',this.launchId);this.project=project;await fs.mkdir(this.root,{recursive:true});
   const corePath=path.join(this.productRoot,'bridge','resident_core.py'),script=path.join(this.productRoot,'bridge','resident_host.py');
-  const intent={directory:this.root,projectPath:project,originalFileId:this.originalFileId,launchId:this.launchId,corePath,coreHash:digest(await fs.readFile(corePath)),scriptHash:digest(await fs.readFile(script)),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),
+  const intent={directory:this.root,projectPath:project,originalFileId:this.originalFileId,launchId:this.launchId,corePath,coreHash:digest(await fs.readFile(corePath)),libraryReaderHash:digest(await fs.readFile(path.join(path.dirname(corePath),'library_reference.py'))),scriptHash:digest(await fs.readFile(script)),deadlineUtc:new Date(Date.now()+this.config.timeoutMs).toISOString(),
    firstRequest:{operationId,requestId,requestFingerprint,ownerIdentity,leases}};
   const intentPath=path.join(this.root,'intent.json');await exclusiveJson(intentPath,intent);
   await onStart(undefined,this.launchId);

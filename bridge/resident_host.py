@@ -73,6 +73,7 @@ def start():
     publish(os.path.join(root,'entry.json'),dict(pid=os.getpid(),scriptSha256=script_hash))
     if script_hash!=intent['scriptHash']:raise ValueError('Resident entry fingerprint changed')
     core=load_fixed(intent['corePath'],intent['coreHash'],'inopro_resident_core')
+    library_reader=load_fixed(os.path.join(os.path.dirname(intent['corePath']),'library_reference.py'),intent['libraryReaderHash'],'inopro_library_reference')['direct_library_inventory']
     import clr
     clr.AddReference('System.Windows.Forms')
     from System.Diagnostics import Process,StackTrace
@@ -82,13 +83,13 @@ def start():
     p=Process.GetCurrentProcess()
     try:identity=dict(pid=int(p.Id),startId=unicode(p.StartTime.ToUniversalTime().Ticks))
     finally:p.Dispose()
-    publish(os.path.join(root,'modules-loaded.json'),dict(launchId=intent['launchId'],processIdentity=identity,coreHash=intent['coreHash']))
+    publish(os.path.join(root,'modules-loaded.json'),dict(launchId=intent['launchId'],processIdentity=identity,coreHash=intent['coreHash'],libraryReaderHash=intent['libraryReaderHash']))
     blocked=(('ScriptExecutor','Execute'),('ScriptEngine','OnApplicationReady'),('MainForm','OnLoad'))
     class Controller(object):
         def __init__(self):
             self.frame=None;self.sequence=0;self.first=None;self.directory=None;self.request=None
             self.ownership=OwnershipRecorder(core,intent,identity,self.evidence)
-            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system)
+            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=library_reader)
             self.session=core['ResidentSession'](self.adapter,lambda:core['file_hash'](intent['projectPath']),self.evidence,lambda:self.admission(self.request),self.authorize_save)
         def evidence(self,name,value):publish(os.path.join(self.directory,name),value)
         def observe_ownership(self,proof):self.ownership.observe(proof,self.adapter.handle,self.adapter.attempts)
