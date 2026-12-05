@@ -16,6 +16,9 @@ LIB_FIELDS = ('id','name','namespace','is_placeholder','is_managed','system_libr
               'effective_resolution','resolution_info','resolver_guid','is_redirected')
 
 def installed_inventory():
+    return read_installed_inventory(librarymanager,text)
+
+def read_installed_inventory(librarymanager,text):
     rows, repositories, failures, native = [], [], [], {}
     try:
         for repository in librarymanager.repositories:
@@ -33,7 +36,7 @@ def installed_inventory():
             try:values.append(text(librarymanager.get_file_path(library)))
             except Exception as error:
                 values.append(None);failures.append({'stage':'library-file','reason':text(error)})
-            identity = sha(encode(values)) if None not in values else None
+            identity = library_digest(values) if None not in values else None
             row = {'identity':identity,'displayName':values[0],'company':values[1],
                    'title':values[2],'version':values[3], 'defaultNamespace':values[4],
                    'repositoryFile':values[5]}
@@ -45,9 +48,9 @@ def installed_inventory():
     repositories.sort()
     duplicates = [key for key,found in native.items() if len(found)!=1]
     if duplicates:failures.append({'stage':'identity','reason':'Native catalog contains duplicate exact identity','count':len(duplicates)})
-    version = sha(encode([LIB_CATALOG_SCHEME,
+    version = library_digest([LIB_CATALOG_SCHEME,
                           [[r[k] for k in ('identity','displayName','company','title','version','defaultNamespace','repositoryFile')] for r in rows],
-                          repositories,failures]))
+                          repositories,failures])
     return {'catalogVersion':version,'identityScheme':LIB_CATALOG_SCHEME,
             'entries':rows,'repositories':repositories,'failures':failures,
             'enumerationComplete':len(failures)==0,'total':len(rows)},native

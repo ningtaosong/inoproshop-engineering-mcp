@@ -73,7 +73,10 @@ def start():
     publish(os.path.join(root,'entry.json'),dict(pid=os.getpid(),scriptSha256=script_hash))
     if script_hash!=intent['scriptHash']:raise ValueError('Resident entry fingerprint changed')
     core=load_fixed(intent['corePath'],intent['coreHash'],'inopro_resident_core')
-    library_reader=load_fixed(os.path.join(os.path.dirname(intent['corePath']),'library_reference.py'),intent['libraryReaderHash'],'inopro_library_reference')['direct_library_inventory']
+    readers=load_fixed(os.path.join(os.path.dirname(intent['corePath']),'library_reference.py'),intent['libraryReaderHash'],'inopro_library_reference')
+    def read_catalog():
+        from scriptengine import librarymanager
+        return readers['read_installed_inventory'](librarymanager,core['text_type'])[0]
     import clr
     clr.AddReference('System.Windows.Forms')
     from System.Diagnostics import Process,StackTrace
@@ -89,7 +92,7 @@ def start():
         def __init__(self):
             self.frame=None;self.sequence=0;self.first=None;self.directory=None;self.request=None
             self.ownership=OwnershipRecorder(core,intent,identity,self.evidence)
-            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=library_reader)
+            self.adapter=core['NativeProjectAdapter'](projects,intent['projectPath'],core['same_public_identity'],lambda:Thread.CurrentThread.ManagedThreadId,observe_ownership=self.observe_ownership,system=system,library_reader=readers['direct_library_inventory'],catalog_reader=read_catalog)
             self.session=core['ResidentSession'](self.adapter,lambda:core['file_hash'](intent['projectPath']),self.evidence,lambda:self.admission(self.request),self.authorize_save)
         def evidence(self,name,value):publish(os.path.join(self.directory,name),value)
         def observe_ownership(self,proof):self.ownership.observe(proof,self.adapter.handle,self.adapter.attempts)
