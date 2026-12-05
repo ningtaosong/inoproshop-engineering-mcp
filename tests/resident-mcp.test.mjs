@@ -11,7 +11,7 @@ import {FOLDER_NATIVE,ORGANIZATION_SCHEME} from '../dist/organization.js';
 import {nativeInventoryResult} from '../dist/queries.js';
 import {toolOutput} from '../dist/native-output.js';
 import {LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,catalogVersion,libraryConfigurationVersion,placeholderConfigurationVersion} from '../dist/libraries.js';
-import {verifyLibraryChange,verifyLibrarySources,verifyResidentCatalog,verifyResidentLibraries} from '../dist/resident-libraries.js';
+import {deliveredPlaceholderMatches,verifyLibraryChange,verifyLibrarySources,verifyResidentCatalog,verifyResidentLibraries} from '../dist/resident-libraries.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {ownProcessIdentity} from '../dist/lease-process.js';
@@ -814,7 +814,7 @@ async function libraryFixture(t,reverse=false){
  };
  return f;
 }
-async function addLibraryFixture(t,placeholder=false){
+async function addLibraryFixture(t,placeholder=false,prepareReferences){
  const id=randomUUID(),installed={displayName:'数学, 1.0 (试验)',company:'试验',title:'数学',version:'1.0',defaultNamespace:'MATH',repositoryFile:path.resolve('数学.library')};
  const entry={identity:hash(Object.values(installed)),...installed};
  const f=await fixture(t,{prepareState(s){
@@ -822,6 +822,7 @@ async function addLibraryFixture(t,placeholder=false){
    directLibraries:placeholder?[{id:'3607926379',name:'#Demo',namespace:'MATH',is_placeholder:true,is_managed:false,system_library:false,
     optional:false,qualified_only:false,placeholder_name:'Demo',default_resolution:'original default',explicit_redirection:null,is_redirected:false,
     effective_resolution:'None',resolution_info:null,resolver_guid:'original resolver'}]:[],declaration:null,implementation:null,embeddedObjectTypes:[]};
+  if(prepareReferences)prepareReferences(s.nodes[id].directLibraries,entry);
  }});
  f.n.installed=entry;
  f.n.captureCatalog=()=>{
@@ -850,6 +851,86 @@ async function addLibraryFixture(t,placeholder=false){
  const tool=placeholder?'library_placeholder_resolve':'library_reference_add';
  return {...f,evidence,add:(a,requestId)=>f.call(tool,schemas[tool].parse({...a,requestId}))};
 }
+function resolutionFromPage(f,ref,cat,expected){
+ const d=ref.data;
+ return {...f.target,managerId:d.managers[0].managerId,expectedDiskHash:d.diskHash,
+  referenceOperationId:ref.operationId,expectedReferenceVersion:d.configurationVersion,
+  expectedPlaceholderVersion:d.placeholderConfigurationVersion,placeholderReferenceId:'3607926379',
+  expectedExplicitRedirection:expected,catalogOperationId:cat.operationId,expectedCatalogVersion:cat.data.catalogVersion,
+  installedIdentity:f.n.installed.identity};
+}
+test('resident placeholder requires a delivered row for changes and exact confirmations',async t=>{
+ for(const exact of [false,true])await t.test(exact?'exact':'change',async t=>{
+  const f=await addLibraryFixture(t,true,(refs,entry)=>{
+   const target=refs[0];
+   if(exact)Object.assign(target,{explicit_redirection:entry.displayName,effective_resolution:entry.displayName,resolution_info:'explicit',is_redirected:true});
+   refs.unshift(...Array.from({length:32},(_,i)=>({...target,id:String(i),name:'Other-'+i,namespace:'NS'+i})));
+  });
+  const args=schemas.library_inspect.parse({...f.target,limit:50,maxReferences:2000});
+  const first=await f.call('library_inspect',args),initial=toolOutput(first).structuredContent;
+  const cat=await f.call('library_catalog',schemas.library_catalog.parse({detailIdentity:f.n.installed.identity}));
+  const expected=exact?f.n.installed.displayName:null;
+  assert.equal(first.data.references.length,33);assert.equal(initial.data.delivery.pageReduced,true);
+  assert(!initial.data.references.some(r=>r.rawFields.id==='3607926379'));
+  const count=f.n.requests.length;
+  const denied=await f.add(resolutionFromPage(f,first,cat,expected),'hidden-target');
+  assert.equal(denied.error?.code,'PLACEHOLDER_REFERENCE_EVIDENCE');assert.equal(f.n.requests.length,count);
+  assert.deepEqual([f.n.writes,f.n.saves],[0,0]);
+  let current=initial;
+  while(current.data.page.nextOffset!==null&&!current.data.references.some(r=>r.rawFields.id==='3607926379')){
+   const offset=current.data.page.nextOffset;assert(offset>current.data.page.offset);
+   current=toolOutput(await f.call('library_inspect',{...args,offset,expectedVersion:initial.data.version})).structuredContent;
+  }
+  assert(current.data.references.some(r=>r.rawFields.id==='3607926379'));
+  const accepted=await f.add(resolutionFromPage(f,current,cat,expected),'visible-target');
+  assert.equal(accepted.status,'succeeded',JSON.stringify(accepted));
+  assert.deepEqual([f.n.writes,f.n.saves,accepted.data.noOp],[Number(!exact),Number(!exact),exact]);
+  const req=f.n.requests.at(-1),verify=r=>verifyLibrarySources(r,req.directory,f.n.intent.launchId,f.identity);
+  await verify(req);
+  await assert.rejects(verify({...req,args:{...req.args,referenceOperationId:first.operationId}}),/did not expose the selected placeholder/);
+ });
+});
+test('resident placeholder preview and field fragments bind only the complete explicit value',async t=>{
+ const expected='原显式覆盖𠀀'.repeat(80);
+ const f=await addLibraryFixture(t,true,refs=>Object.assign(refs[0],{explicit_redirection:expected,
+  effective_resolution:expected,resolution_info:'explicit',is_redirected:true}));
+ const args=schemas.library_inspect.parse({...f.target,maxReferences:2000});
+ const first=toolOutput(await f.call('library_inspect',args)).structuredContent;
+ const cat=await f.call('library_catalog',schemas.library_catalog.parse({detailIdentity:f.n.installed.identity}));
+ const read=async offset=>toolOutput(await f.call('library_inspect',{...args,offset:0,expectedVersion:first.data.version,
+  fieldRead:{referenceIndex:0,field:'explicit_redirection',offset,limit:120}})).structuredContent;
+ const parts=[];let offset=0,last;
+ do{last=await read(offset);parts.push(last.data.fieldDetail.text);offset=last.data.fieldDetail.nextOffset;}while(offset!==null);
+ assert(parts.length>1);assert.equal(parts.join(''),expected);
+ for(const page of [first,last]){
+  const row=page.data.references[0],a=resolutionFromPage(f,page,cat,expected);
+  assert.equal(row.rawFields.explicit_redirection,null);assert.equal(row.fieldPreviews.explicit_redirection.sha256,digest(expected));
+  for(const incomplete of [null,row.fieldPreviews.explicit_redirection.text,parts.at(-1),'X'+expected.slice(1)]){
+   assert.equal(deliveredPlaceholderMatches(page,{...a,expectedExplicitRedirection:incomplete}),false);
+  }
+  assert(deliveredPlaceholderMatches(page,a));
+ }
+ const accepted=await f.add(resolutionFromPage(f,last,cat,parts.join('')),'full-value');
+ assert.equal(accepted.status,'succeeded',JSON.stringify(accepted));assert.deepEqual([f.n.writes,f.n.saves],[1,1]);
+ const req=f.n.requests.at(-1);
+ for(const incomplete of [null,parts[0],parts.at(-1),'X'+expected.slice(1)]){
+  await assert.rejects(verifyLibrarySources({...req,args:{...req.args,expectedExplicitRedirection:incomplete}},req.directory,f.n.intent.launchId,f.identity),
+   /did not expose the selected placeholder/);
+ }
+ await closedFixture(f);const ended=retainedLifecycle(f);await ended.life.request('stdin-end');assert.deepEqual(ended.errors,[]);
+});
+test('resident placeholder rejects a preview, null, or a different full value before native dispatch',async t=>{
+ const full='长显式覆盖'.repeat(90);
+ const f=await addLibraryFixture(t,true,refs=>Object.assign(refs[0],{explicit_redirection:full,effective_resolution:full,is_redirected:true}));
+ const page=toolOutput(await f.call('library_inspect',schemas.library_inspect.parse(f.target))).structuredContent;
+ const cat=await f.call('library_catalog',schemas.library_catalog.parse({detailIdentity:f.n.installed.identity}));
+ const count=f.n.requests.length;
+ for(const value of [null,page.data.references[0].fieldPreviews.explicit_redirection.text,'X'+full.slice(1)]){
+  const result=await f.add(resolutionFromPage(f,page,cat,value),randomUUID());
+  assert.equal(result.error?.code,'PLACEHOLDER_REFERENCE_EVIDENCE');
+ }
+ assert.equal(f.n.requests.length,count);assert.deepEqual([f.n.writes,f.n.saves],[0,0]);
+});
 test('resident placeholder resolution saves once, confirms an exact repeat, then closes through EOF',async t=>{
  const f=await addLibraryFixture(t,true);f.n.openLibraryOnAdd=true;
  const prior=await f.evidence(),changed=await f.add(prior,'set-override');

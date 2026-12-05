@@ -15,7 +15,7 @@ import {singleIdentifier,IDENTIFIER_LEXER_VERSION,LEGACY_IDENTIFIER_LEXER_VERSIO
 import {variableResult,VARIABLE_PARSER_VERSION,parseDeclaration} from './variables.js';
 import {variableUsagesResult} from './variable-usages.js';
 import {boundNativeReply} from './native-output.js';
-import {residentCatalogPage,residentLibraryPage} from './resident-libraries.js';
+import {deliveredPlaceholderMatches,residentCatalogPage,residentLibraryPage} from './resident-libraries.js';
 import {captureReply,captureSnapshot,compareReply,type Snapshot} from './comparison.js';
 import {isolationState,assertNotIsolated,maintenanceGuard} from './isolation.js';
 import {bindDirect,guardDirect} from './direct-project.js';
@@ -1195,6 +1195,7 @@ export class EngineeringService {
       if(op.tool==='library_placeholder_resolve' &&
         (!completePlaceholderInventory(ref,true)||ref?.placeholderVersionScheme!==LIB_PLACEHOLDER_SCHEME||
          ref?.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
+         resident&&!deliveredPlaceholderMatches(refOp.response!,a)||
          !Array.isArray(ref?.references)||
          ref.references.filter((r:any)=>r.managerId===a.managerId&&r.rawFields.id===a.placeholderReferenceId&&
            r.rawFields.is_placeholder===true&&r.rawFields.is_managed===false&&r.rawFields.system_library===false&&

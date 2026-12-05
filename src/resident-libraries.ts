@@ -2,6 +2,7 @@ import path from 'node:path';
 import {DomainError,reply,type Reply} from './contracts.js';
 import {catalogResult,completeLibraryInventory,completePlaceholderInventory,LIB_CATALOG_SCHEME,LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,libraryConfigurationVersion,placeholderConfigurationVersion,libraryInventoryResult} from './libraries.js';
 import type {ProcessIdentity} from './lease-process.js';
+import {boundNativeReply} from './native-output.js';
 import {residentDependencies,residentHash,residentVersion,verifyResidentCompletion} from './resident.js';
 import {canonical,digest,pathKey,readJson} from './storage.js';
 
@@ -146,8 +147,18 @@ function verifyLibraryInventory(inventory:any,before:any,a:any){
   if(inventory.scope.enumerationFailures.length||inventory.scope.truncated!==truncated||index!==inventory.references.length)throw Error('Library inventory completeness differs');
 }
 
-// Both authorizing query IDs belong to this native launch. Each public page
-// must actually have exposed its requested manager or installed identity.
+export function deliveredPlaceholderMatches(source:Reply,args:any):boolean {
+  const page=boundNativeReply(source);
+  if(page.status!=='succeeded')return false;
+  const rows=(page.data!.references as any[]).filter(r=>r.managerId===args.managerId&&r.rawFields.id===args.placeholderReferenceId);
+  if(rows.length!==1)return false;
+  const ref=rows[0],preview=ref.fieldPreviews?.explicit_redirection,value=args.expectedExplicitRedirection;
+  // A preview uses null in rawFields. Its digest describes the entire string, including when fieldDetail returns a chunk.
+  return preview?typeof value==='string'&&value.length===preview.utf16Length&&digest(value)===preview.sha256:
+    ref.rawFields.explicit_redirection===value;
+}
+
+// The two query receipts must belong to this launch and expose their respective targets.
 export async function verifyLibrarySources(request:any,directory:string,launchId:string,identity:ProcessIdentity){
   const a=request.args;
   for(const [id,command] of [[a.referenceOperationId,'libraries'],[a.catalogOperationId,'catalog']]){
@@ -160,14 +171,14 @@ export async function verifyLibrarySources(request:any,directory:string,launchId
       throw Error('Direct library query evidence belongs to another request, file or session');
     await verifyResidentCompletion(req,raw,source,identity);
     if(command==='libraries'){
-      const page=residentLibraryPage(raw,req.args).data as any;
+      const sourcePage=residentLibraryPage(raw,req.args),page=sourcePage.data as any;
       if(req.args.projectId!==a.projectId||raw.data.libraryCaptureHash!==a.referenceCaptureHash||
          req.args.maxReferences!==a.maxReferences||!completeLibraryInventory(page,true)||
          page.configurationVersion!==a.expectedReferenceVersion||page.managers.length!==1||page.managers[0].managerId!==a.managerId)
         throw Error('Direct reference operation did not confirm the requested manager and version');
       if(request.command==='resolve_placeholder'&&(!completePlaceholderInventory(page,true)||
          page.placeholderConfigurationVersion!==a.expectedPlaceholderVersion||
-         page.references.filter((ref:any)=>ref.managerId===a.managerId&&ref.rawFields.id===a.placeholderReferenceId&&
+         !deliveredPlaceholderMatches(sourcePage,a)||page.references.filter((ref:any)=>ref.managerId===a.managerId&&ref.rawFields.id===a.placeholderReferenceId&&
            ref.rawFields.explicit_redirection===a.expectedExplicitRedirection).length!==1))
         throw Error('Submitted reference page did not expose the selected placeholder and current override');
     }else{
