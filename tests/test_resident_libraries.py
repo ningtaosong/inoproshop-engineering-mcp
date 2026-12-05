@@ -132,6 +132,38 @@ class LibraryCases(unittest.TestCase):
         self.assertTrue(same['data']['noOp'])
         self.assertEqual((self.writes,self.saves),(1,1))
 
+    def test_adding_library_may_open_only_the_selected_repository_file(self):
+        for fault in ('none','wrong-file','multiple','primary','not-library','old-handle','source'):
+            self.setUp()
+            self.setup_add()
+            path=os.path.abspath('selected.library')
+            self.repo.get_file_path=lambda lib:path
+            projects=self.adapter.projects
+            old=type('Library',(),dict(handle=1,path=os.path.abspath('prior.library'),primary=False,library=True))()
+            projects.all.append(old)
+            original=self.manager.add_library
+            def add(lib):
+                original(lib)
+                opened=type('Library',(),dict(handle=2,path=c.normalized_path(path),primary=False,library=True))()
+                projects.all.append(opened)
+                if fault=='wrong-file':opened.path=os.path.abspath('another-version.library')
+                if fault=='multiple':projects.all.append(type('Library',(),dict(handle=3,path=path,primary=False,library=True))())
+                if fault=='primary':opened.primary=True
+                if fault=='not-library':opened.library=False
+                if fault=='old-handle':old.path=os.path.abspath('replaced.library')
+                if fault=='source':self.app.children[0].textual_implementation.text='changed'
+            self.manager.add_library=add
+            result=self.add_request()
+            if fault=='none':
+                self.assertEqual(result['status'],'succeeded',result)
+                for name in ('after.json','save-read-first.json','save-read-second.json'):
+                    self.assertEqual(self.evidence[name]['state']['openedProjects']['2']['path'],c.normalized_path(path))
+                self.assertEqual(self.saves,1)
+            else:
+                self.assertEqual(result['status'],'unknown',result)
+                self.assertEqual(self.saves,0)
+            self.assertEqual(self.writes,1)
+
     def test_exact_reference_rejects_source_or_disk_change_in_last_catalog_read(self):
         for fault in ('source','disk'):
             self.setup_add()

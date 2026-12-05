@@ -1306,7 +1306,16 @@ def added_library_state(before,after,previous,current,row,oid):
         raise ValueError('Added reference order or native ID differs')
     manager=dict(original,directLibraries=original['directLibraries']+[added['rawFields']])
     nodes=dict(before['nodes']);nodes[oid]=manager
-    if after!=dict(before,nodes=nodes):raise ValueError('Other project state changed during library add')
+    opened=dict(before['openedProjects'])
+    new_handles=set(after['openedProjects'])-set(opened)
+    if len(new_handles)==1:
+        key=new_handles.pop()
+        library=after['openedProjects'][key]
+        repository_file=row['repositoryFile']
+        if (os.path.isabs(repository_file) and os.path.isabs(library['path']) and
+                normalized_path(library['path'])==normalized_path(repository_file)):
+            opened[key]=dict(handle=int(key),path=library['path'],primary=False,library=True)
+    if after!=dict(before,nodes=nodes,openedProjects=opened):raise ValueError('Other project state changed during library add')
     return added
 
 class ResidentSession(object):

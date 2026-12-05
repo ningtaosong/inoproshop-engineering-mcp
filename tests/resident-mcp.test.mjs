@@ -99,6 +99,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
         const manager=n.state.nodes[req.args.managerId];
         manager.directLibraries.push({id:'123',name:n.installed.displayName,namespace:n.installed.defaultNamespace,
          is_placeholder:false,is_managed:true,system_library:false,optional:false,qualified_only:false});
+        if(n.openLibraryOnAdd)n.state.openedProjects['77']={handle:77,path:n.installed.repositoryFile,library:true,primary:false};
         const inventory=n.captureLibraries(n.state,req.args,req.diskHash);
         libraryPost={inventory,managed:n.managedLibraries(inventory)};
         await put('library-added.json',libraryPost);
@@ -211,6 +212,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
          data.after={...libraryPost.inventory,diskHash:newHash};
          first.libraryEvidence={...libraryPost,inventory:data.after};second.libraryEvidence=structuredClone(first.libraryEvidence);
          if(n.fault==='saved-library-identity')second.libraryEvidence.managed[0].repositoryFile='other.library';
+         if(n.fault==='saved-library-handle')second.state.openedProjects['77'].path=path.resolve('different.library');
         }
         if(taskCreate||taskAppend||taskReplace){first.taskContext=await readJson(path.join(req.directory,'task-context.json'));second.taskContext=structuredClone(first.taskContext);}
         if(n.fault==='saved-controller')second.taskContext.controller.version='changed after save';
@@ -802,7 +804,7 @@ async function libraryFixture(t,reverse=false){
  return f;
 }
 async function addLibraryFixture(t){
- const id=randomUUID(),installed={displayName:'数学, 1.0 (试验)',company:'试验',title:'数学',version:'1.0',defaultNamespace:'MATH',repositoryFile:'数学.library'};
+ const id=randomUUID(),installed={displayName:'数学, 1.0 (试验)',company:'试验',title:'数学',version:'1.0',defaultNamespace:'MATH',repositoryFile:path.resolve('数学.library')};
  const entry={identity:hash(Object.values(installed)),...installed};
  const f=await fixture(t,{prepareState(s){
   s.nodes[id]={...s.nodes[OBJ],objectId:id,parentId:APP,path:['Application','Library Manager'],nativeTypeId:'adb5cb65-8e1d-4a00-b70a-375ea27582f3',
@@ -834,7 +836,8 @@ async function addLibraryFixture(t){
  return {...f,evidence,add:(a,requestId)=>f.call('library_reference_add',schemas.library_reference_add.parse({...a,requestId}))};
 }
 test('resident library addition saves once, confirms the exact ManagedLib without a second add and closes through EOF',async t=>{
- const f=await addLibraryFixture(t),prior=await f.evidence(),changed=await f.add(prior,'add-math');
+ const f=await addLibraryFixture(t);f.n.openLibraryOnAdd=true;
+ const prior=await f.evidence(),changed=await f.add(prior,'add-math');
  assert.equal(changed.status,'succeeded',JSON.stringify(changed));assert.equal(changed.data.changed,true);
  assert.equal(changed.data.after.references.length,1);assert.equal(changed.data.before.references.length,0);
  assert.equal(changed.data.saved,true);assert.equal(changed.data.reopened,false);
@@ -876,8 +879,8 @@ test('resident library add requires both authorizing queries on this version bef
  assert.equal(f.n.requests.length,3);assert.deepEqual([f.n.writes,f.n.saves],[0,0]);
 });
 test('resident library add leaves changed saved identity and missing save receipt unconfirmed',async t=>{
- for(const fault of ['saved-library-identity','save-receipt-missing'])await t.test(fault,async t=>{
-  const f=await addLibraryFixture(t),a=await f.evidence();f.n.fault=fault;
+ for(const fault of ['saved-library-identity','save-receipt-missing','saved-library-handle'])await t.test(fault,async t=>{
+  const f=await addLibraryFixture(t),a=await f.evidence();f.n.fault=fault;f.n.openLibraryOnAdd=fault==='saved-library-handle';
   const r=await f.add(a,fault);assert.equal(r.status,'unknown',JSON.stringify(r));assert.deepEqual([f.n.writes,f.n.saves],[1,1]);
   assert.equal((await f.add(a,fault)).operationId,r.operationId);assert.equal(f.n.requests.length,4);
  });
@@ -901,6 +904,20 @@ test('resident library add rejects altered source receipts and changes outside t
  const before=await readJson(path.join(dir,'before.json')),after=await readJson(path.join(dir,'after.json'));
  const check=image=>verifyLibraryChange(req,before,image,dir,added.data,true);
  await check(after);
+ const opened=structuredClone(after);
+ opened.state.openedProjects['77']={handle:77,path:f.n.installed.repositoryFile,primary:false,library:true};
+ await check(opened);
+ for(const mutate of [
+  s=>{s.openedProjects['77'].path=path.resolve('another-version.library');},
+  s=>{s.openedProjects['77'].primary=true;},
+  s=>{s.openedProjects['77'].library=false;},
+  s=>{s.openedProjects['78']={...s.openedProjects['77'],handle:78};},
+  s=>{s.openedProjects[String(s.projectHandle)].path='different.project';},
+  s=>{s.nodes[OBJ].implementation+='outside the library manager';}
+ ]){
+  const bad=structuredClone(opened);mutate(bad.state);
+  await assert.rejects(check(bad),/Unrelated project state/);
+ }
  for(const change of [
   s=>{s.nodes[OBJ].implementation+='other';},
   s=>{s.openedProjects['1']={handle:1,path:'unexpected.library',library:true,primary:false};},

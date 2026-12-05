@@ -3,7 +3,7 @@ import {DomainError,reply,type Reply} from './contracts.js';
 import {catalogResult,completeLibraryInventory,LIB_CATALOG_SCHEME,LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,libraryConfigurationVersion,placeholderConfigurationVersion,libraryInventoryResult} from './libraries.js';
 import type {ProcessIdentity} from './lease-process.js';
 import {residentDependencies,residentHash,residentVersion,verifyResidentCompletion} from './resident.js';
-import {canonical,digest,readJson} from './storage.js';
+import {canonical,digest,pathKey,readJson} from './storage.js';
 
 const equal=(a:unknown,b:unknown)=>canonical(a)===canonical(b);
 const managerType='adb5cb65-8e1d-4a00-b70a-375ea27582f3';
@@ -218,7 +218,14 @@ export async function verifyLibraryChange(request:any,before:any,after:any,direc
        !equal(post.managed.slice(0,-1),original.managed)||inv.references.some((r:any)=>r.rawFields.id===added.rawFields.id))
       throw Error('Direct library addition changed earlier references or managed identities');
     const node=before.state.nodes[a.managerId],manager={...node,directLibraries:[...node.directLibraries,added.rawFields]};
-    if(!equal(after.state,{...before.state,nodes:{...before.state.nodes,[a.managerId]:manager}}))throw Error('Unrelated project state changed during direct library add');
+    const opened={...before.state.openedProjects};
+    const newHandles=Object.keys(after.state.openedProjects).filter(key=>!Object.hasOwn(opened,key));
+    if(newHandles.length===1){
+      const key=newHandles[0],library=after.state.openedProjects[key];
+      if(path.isAbsolute(row.repositoryFile)&&path.isAbsolute(library.path)&&pathKey(library.path)===pathKey(row.repositoryFile))
+        opened[key]={handle:Number(key),path:library.path,primary:false,library:true};
+    }
+    if(!equal(after.state,{...before.state,nodes:{...before.state.nodes,[a.managerId]:manager},openedProjects:opened}))throw Error('Unrelated project state changed during direct library add');
   }else if(!exact)throw Error('Library no-op does not identify the same installed ManagedLib');
   if(result){
     const expected={projectId:a.projectId,applicationId:a.applicationId,managerId:a.managerId,installedIdentity:row.identity,installed:row,
