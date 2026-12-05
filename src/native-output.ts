@@ -38,6 +38,10 @@ function tooLarge(source:Reply,index?:number):Reply {
 // Keep raw values in IPC and the inventory version; only the delivered page changes.
 export function boundNativeReply(source:Reply):Reply {
   const d=source.data as any;
+  if(source.status==='succeeded'&&d?.sessionMode==='resident'&&d.libraryPageError){
+    const {status,summary,error}=d.libraryPageError;
+    return {...reply(status,summary),operationId:source.operationId,requestId:source.requestId,error};
+  }
   if(source.status!=='succeeded'||!d?.version||!d.page||!d.scope||!d.readOrigin)return source;
   const field=Array.isArray(d.parameters)?'parameters':Array.isArray(d.nodes)?'nodes':Array.isArray(d.references)?'references':null;
   if(!field)return source;

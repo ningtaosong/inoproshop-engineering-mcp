@@ -136,12 +136,13 @@ def validate_owned_projects(proof,path,handle):
 
 class NativeProjectAdapter(object):
     """Only public open/get_children/text getters/text.replace; no business helper auto-save."""
-    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None):
+    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None):
         self.projects=projects;self.path=path;self.same_reference=same_reference
         self.thread_id=thread_id;self.thread=None;self.project=None;self.target=None;self.handle=None
         self.observe_ownership=observe_ownership;self.last_ownership=None
         self.attempts=dict(open=0,replace=0,read=0,build=0)
         self.system=system
+        self.library_reader=library_reader
 
     def _owned(self):
         current=self.thread_id()
@@ -243,6 +244,14 @@ class NativeProjectAdapter(object):
         last=self.project.dirty
         if type(first) is not bool or type(last) is not bool:raise ValueError('Native dirty evidence missing or not boolean')
         return dict(state=state,dirtyBefore=first,dirtyAfter=last)
+
+    def libraries(self,state,args,disk):
+        aid=args['applicationId']
+        rows=[(self.objects[oid],state['nodes'][oid]['path'],aid) for oid in self.node_order
+              if state['nodes'][oid]['applicationId']==aid and state['nodes'][oid]['nativeTypeId']=='adb5cb65-8e1d-4a00-b70a-375ea27582f3']
+        inventory=self.library_reader(state['projectPath'],args,state['nodes'][aid]['path'],rows,[],text_type)
+        inventory['diskHash']=disk
+        return inventory
 
     def structure(self,state,args,disk):
         rows=[];indices={};cap=args['maxNodes'];failures=[]
@@ -1191,6 +1200,34 @@ class ResidentSession(object):
     def __init__(self,adapter,disk_hash,publish,admission=lambda:None,authorize_save=None):
         self.adapter=adapter;self.disk_hash=disk_hash;self.publish=publish;self.admission=admission;self.poison=None;self.secondary=[];self.previous_disk=None;self.edits=0;self.authorize_save=authorize_save
         self.structure_state=None;self.structures={}
+        self.library_state=None;self.library_pages={}
+
+    def read_libraries(self,request,before,args,disk,data):
+        image=digest([before,disk])
+        if self.library_state!=image:
+            self.library_pages.clear()
+            self.library_state=image
+        cached=args.get('expectedVersion') is not None
+        if not cached:
+            if args['offset'] or args.get('fieldRead'):raise Rejection('Library continuation requires the original inventory version')
+            inventory=self.adapter.libraries(before,args,disk)
+            source=request['operationId']
+            capture_hash=digest(inventory)
+            if capture_hash not in self.library_pages:self.library_pages[capture_hash]=(inventory,set())
+            self.library_pages[capture_hash][1].add(source)
+        else:
+            capture_hash=args['libraryCaptureHash'];source=args['librarySourceOperationId']
+            captured=self.library_pages.get(capture_hash)
+            if captured is None or source not in captured[1]:raise Rejection('Previous library inventory is unavailable')
+            inventory=captured[0]
+            if inventory['applicationId']!=args['applicationId'] or inventory['projectId']!=args['projectId'] or inventory['scope']['maxReferences']!=args['maxReferences']:
+                raise Rejection('Library inventory scope differs')
+        after=self.adapter.snapshot()
+        observed_disk=self.disk_hash()
+        self.publish('library-after.json',dict(state=after,diskHash=observed_disk))
+        if before!=after or observed_disk!=disk:raise Conflict('Project changed during library inspection')
+        data.update(libraryInventory=inventory,libraryCaptureHash=capture_hash,readOrigin=dict(
+            kind='recorded-inventory' if cached else 'ide',inventoryOperationId=source))
 
     def read_structure_page(self,request,before,args,disk,data):
         image=digest([before,disk])
@@ -1224,7 +1261,7 @@ class ResidentSession(object):
             accessor_edit=command=='change' and args.get('objectType') in ('property_get','property_set')
             organizing=command in ('create_folder','move_object');moving=command=='move_object'
             task_update=command=='task_update';task_create=command=='task_create';task_binding=command in ('task_create','task_call_append','task_call_replace');task_write=task_update or task_binding
-            if not organizing and not task_write and command not in ('inspect','list','read','structure','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
+            if not organizing and not task_write and command not in ('inspect','list','read','structure','libraries','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -1244,6 +1281,7 @@ class ResidentSession(object):
                 data.update(projectId=args['projectId'],configurationVersion=task_version(inventory),
                     configurationVersionScheme='task-configuration-v1',configurationOnly=True,runtimeObserved=False)
                 if command=='tasks':data.update(inventory)
+            if command=='libraries':self.read_libraries(request,before,args,disk,data)
             if command=='structure':
                 self.read_structure_page(request,before,args,disk,data)
             if command=='list':

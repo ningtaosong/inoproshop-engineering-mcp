@@ -5,6 +5,8 @@ Loaded into worker.py's fixed bridge scope. No request-supplied script or path i
 executed. Native ManagedLib objects are always reacquired from the IDE catalog.
 """
 
+import hashlib,json
+
 LIB_CATALOG_SCHEME = 'installed-libraries-v1'
 LIB_CONFIG_SCHEME = 'direct-library-references-v1'
 LIB_PLACEHOLDER_SCHEME = 'application-placeholder-resolution-v1'
@@ -50,6 +52,9 @@ def installed_inventory():
             'entries':rows,'repositories':repositories,'failures':failures,
             'enumerationComplete':len(failures)==0,'total':len(rows)},native
 
+def library_digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode('utf-8')).hexdigest()
+
 def library_configuration_version(inventory):
     managers = []
     for manager in sorted(inventory['managers'],key=lambda m:m['managerId']):
@@ -57,14 +62,78 @@ def library_configuration_version(inventory):
         refs.sort(key=lambda r:r['order'])
         managers.append([manager['managerId'],manager['path'],manager['nativeTypeId'],
             [[r['order']]+[r['rawFields'].get(key) for key in LIB_FIELDS] for r in refs]])
-    return sha(encode([LIB_CONFIG_SCHEME,inventory['applicationId'],managers,
-                       inventory['scope']['truncated'], inventory['scope']['enumerationFailures']]))
+    return library_digest([LIB_CONFIG_SCHEME,inventory['applicationId'],managers,
+                       inventory['scope']['truncated'], inventory['scope']['enumerationFailures']])
 
 def placeholder_configuration_version(inventory):
     refs = sorted(inventory['references'],key=lambda r:(r['managerId'],r['order']))
-    return sha(encode([LIB_PLACEHOLDER_SCHEME,library_configuration_version(inventory),
+    return library_digest([LIB_PLACEHOLDER_SCHEME,library_configuration_version(inventory),
         [[r['managerId'],r['order'],r['rawFields'].get('explicit_redirection')]
-         for r in refs if r['rawFields'].get('is_placeholder') is True]]))
+         for r in refs if r['rawFields'].get('is_placeholder') is True]])
+
+def direct_library_inventory(project_path,args,prefix,rows,errors,text):
+    managers,entries = [],[]
+    candidates=[]
+    for item,names,aid in rows:
+        try:
+            if text(item.type).lower()=="adb5cb65-8e1d-4a00-b70a-375ea27582f3":
+                candidates.append((item,names,aid))
+        except Exception as e:errors.append({"path":names,"stage":"manager-identification","reason":text(e)})
+    candidates.sort(key=lambda row:(row[1],text(row[0].guid)))
+    truncated=False
+    for item,names,aid in candidates:
+        manager={"managerId":text(item.guid).lower(),"path":names,"nativeTypeId":text(item.type).lower(),
+          "enumerationComplete":False,"capturedReferences":0,"unavailableFields":[]}
+        managers.append(manager)
+        try:
+            if item.is_libman is not True:raise ValueError("Native manager marker not confirmed")
+            for order,ref in enumerate(item.references):
+                if len(entries)>=args["maxReferences"]:
+                    truncated=True;break
+                fields={};issues=[]
+                def field(key,boolean=False):
+                    try:
+                        value=getattr(ref,key)
+                        if value is not None and boolean and not isinstance(value,bool):raise ValueError("Expected native Boolean")
+                        fields[key]=None if value is None else bool(value) if boolean else text(value)
+                    except Exception as e:
+                        fields[key]=None;issues.append({"field":key,"reason":text(e)})
+                for key in ("id","name","namespace"):field(key)
+                for key in ("is_placeholder","is_managed","system_library","optional","qualified_only"):field(key,True)
+                if fields["is_placeholder"] is True:
+                    for key in ("placeholder_name","default_resolution","effective_resolution","resolution_info","resolver_guid"):field(key)
+                    field("is_redirected",True)
+                    try:
+                        value=ref.get_redirection()
+                        fields["explicit_redirection"]=None if value is None else text(value)
+                    except Exception as e:
+                        fields["explicit_redirection"]=None
+                        issues.append({"field":"explicit_redirection","reason":text(e)})
+                entries.append({"index":len(entries),"parentIndex":None,"managerId":manager["managerId"],"managerPath":names,
+                  "order":order,"path":names+["references",text(order)],"rawFields":fields,"unavailableFields":issues,
+                  "resolutionStatus":"effective-resolution-reported" if fields.get("effective_resolution") else "unknown",
+                  "resolutionBasis":"Native effective_resolution string only; not an independent loaded/missing flag",
+                  "installedStatus":"not-queried"})
+                manager["capturedReferences"]+=1
+            else:manager["enumerationComplete"]=True
+        except Exception as e:manager["unavailableFields"].append({"field":"references","reason":text(e)})
+    enumeration_complete=not errors and not truncated and all(m["enumerationComplete"] for m in managers)
+    result = {"projectId":args["projectId"],"applicationId":args["applicationId"],"targetKind":"application",
+      "projectPath":text(project_path),"applicationPath":prefix,"managers":managers,"references":entries,
+      "scope":{"description":"Direct references of each native library manager in the exact Application; no recursive dependencies or installed repository query",
+        "maxReferences":args["maxReferences"],"capturedReferences":len(entries),"enumerationComplete":enumeration_complete,
+        "fieldReadComplete":not any(m["unavailableFields"] for m in managers) and not any(r["unavailableFields"] for r in entries),
+        "truncated":truncated,"enumerationFailures":errors},
+      "unavailableMetadata":["Independent declared version/constraint and vendor getters not verified: retain native name/default_resolution strings without parsing",
+        "Independent resolved version/library-loaded-or-missing flag not verified: retain effective_resolution and resolution_info strings",
+        "Non-placeholder references have no verified placeholder resolution getters; status remains unknown"],
+      "limitations":["Not a complete transitive dependency tree","Installed, referenced and resolved are different facts",
+        "No active resolve/repair/install/download/build/save call","Absence of CmpLog from direct references does not rule out indirect dependencies or resolve a historical compiler warning"]}
+    result['referenceVersionScheme']=LIB_CONFIG_SCHEME
+    result['configurationVersion']=library_configuration_version(result)
+    result['placeholderVersionScheme']=LIB_PLACEHOLDER_SCHEME
+    result['placeholderConfigurationVersion']=placeholder_configuration_version(result)
+    return result
 
 def complete_library_inventory(inventory):
     """A configuration hash is not evidence that native enumeration completed."""

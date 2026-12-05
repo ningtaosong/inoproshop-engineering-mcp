@@ -15,6 +15,7 @@ import {singleIdentifier,IDENTIFIER_LEXER_VERSION,LEGACY_IDENTIFIER_LEXER_VERSIO
 import {variableResult,VARIABLE_PARSER_VERSION,parseDeclaration} from './variables.js';
 import {variableUsagesResult} from './variable-usages.js';
 import {boundNativeReply} from './native-output.js';
+import {residentLibraryPage} from './resident-libraries.js';
 import {captureReply,captureSnapshot,compareReply,type Snapshot} from './comparison.js';
 import {isolationState,assertNotIsolated,maintenanceGuard} from './isolation.js';
 import {bindDirect,guardDirect} from './direct-project.js';
@@ -626,6 +627,7 @@ export class EngineeringService {
     const result=replySchema.parse(raw);
     // The optional reopened:true field describes the batch save/reopen lifecycle.
     if((command==='task_create'||command==='task_call_append'||command==='task_call_replace')&&result.data)delete result.data.reopened;
+    if(command==='libraries'&&result.status==='succeeded')return residentLibraryPage(result,args);
     return command==='tasks'?taskResult(result,args):result;
   }
   private publishTaskCallEvidence(file:string,value:unknown) {return atomicJson(file,value);}
@@ -1047,7 +1049,7 @@ export class EngineeringService {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
     const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
-      project_open:'inspect',project_structure:'structure',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
+      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
       object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
       declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
     } as Record<string,string>)[op.tool];
@@ -1168,6 +1170,20 @@ export class EngineeringService {
       const command=residentCommand;
       if(!command)throw new DomainError('unsupported','RESIDENT_TOOL_NOT_ADAPTED','此工具尚未迁移到常驻模式');
       if(command==='structure')return this.bridge(op,command,s,{...a,applicationId:s.applicationId});
+      if(command==='libraries'){
+        if((await residentDisk(s.workingPath)).diskHash!==s.diskHash)throw new DomainError('conflict','READ_DISK_CHANGED','工程磁盘版本已改变，未派发库查询');
+        if(a.fieldRead&&a.offset!==0)throw new DomainError('conflict','VALUE_PAGE_OFFSET','原文详情读取时外层offset必须为0');
+        if((a.offset||a.fieldRead)&&!a.expectedVersion)throw new DomainError('conflict','NATIVE_PAGE_VERSION_REQUIRED','续页必须使用原清单版本，未派发库查询');
+        if(!a.expectedVersion)return this.bridge(op,command,s,a);
+        const source=(await this.store.operations()).find(prior=>{
+          const page=prior.response?.data;
+          return prior.resident&&prior.status==='succeeded'&&prior.tool==='library_inspect'&&prior.project?.sessionId===s.sessionId&&
+            prior.args.applicationId===a.applicationId&&prior.args.maxReferences===a.maxReferences&&!prior.args.expectedVersion&&
+            page!==undefined&&page.version===a.expectedVersion&&page.diskHash===s.diskHash&&page.residentVersion===s.residentVersion;
+        });
+        if(!source)throw new DomainError('conflict','NATIVE_VERSION_CHANGED','当前常驻会话中没有匹配的库清单版本和范围');
+        return this.bridge(op,command,s,{...a,libraryCaptureHash:source.response!.data!.libraryCaptureHash,librarySourceOperationId:source.operationId});
+      }
       if(command==='tasks')return this.bridge(op,command,s,a);
       if(command==='task_update'||command==='task_create'||command==='task_call_append'||command==='task_call_replace'){
         if(command==='task_update')validateTaskPatch(a);
