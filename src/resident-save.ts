@@ -21,10 +21,10 @@ export async function verifyWrittenState(request:any,directory:string,resultData
  const deps=residentDependencies(before?.state),version=residentVersion(deps,before.diskHash),a=request.args;
  if(request.savePolicy!==SAVE_POLICY||request.initialDisk?.diskHash!==request.diskHash||request.initialDisk?.fileIdentity!==request.fileIdentity||before.diskHash!==request.diskHash||a.expectedResidentVersion!==version)throw Error('Save write request/baseline differs');
  let expected=structuredClone(deps),action:string,insertion:any;
- if(request.command==='add_library'){
+ if(request.command==='add_library'||request.command==='resolve_placeholder'){
   if(!equal(pre,before))throw Error('Direct library write baseline changed before dispatch');
   await verifyLibraryChange(request,before,after,directory,resultData,true);
-  expected=residentDependencies(after.state);action='add-library';
+  expected=residentDependencies(after.state);action=request.command==='add_library'?'add-library':'resolve-placeholder';
  }else if(request.command==='task_create'||request.command==='task_call_append'||request.command==='task_call_replace'){
   if(a.expectedDiskHash!==before.diskHash||!equal(pre?.state,before.state))throw Error('Task binding preconditions differ');
   const binding=await verifyTaskBinding(before.state,after.state,a,directory,request.command);
@@ -137,12 +137,13 @@ export async function verifyAutomaticSave(request:any,data:any,directory:string)
   !equal(returned,{requestHash:residentHash(request),callHash:residentHash(call),returned:true}))throw Error('Public save dispatch/return evidence differs');
  const stateView=buildStateView(written);
  const taskBinding=request.command==='task_create'||request.command==='task_call_append'||request.command==='task_call_replace';
- const libraryEvidence=request.command==='add_library'?await readJson(path.join(directory,'library-added.json')):undefined;
+ const library=request.command==='add_library'||request.command==='resolve_placeholder';
+ const libraryEvidence=library?await readJson(path.join(directory,request.command==='add_library'?'library-added.json':'library-resolved.json')):undefined;
  const taskContext=taskBinding?await readJson(path.join(directory,'task-context.json')):undefined;
  for(const value of [first,second]) {
   if(value?.dirtyBefore!==false||value?.dirtyAfter!==false||typeof value.diskHash!=='string'||!/^[0-9a-f]{64}$/.test(value.diskHash)||value.diskHash===request.diskHash||!equal(buildStateView(value.state),stateView))throw Error('Saved current readback/dirty/file evidence differs');
   if((request.command==='task_update'||taskBinding)&&!equal(value.state,written))throw Error('Saved task state or open project ownership differs');
-  if(request.command==='add_library'&&(!equal(value.state,written)||!equal(value.libraryEvidence,{...libraryEvidence,inventory:{...libraryEvidence.inventory,diskHash:value.diskHash}})))throw Error('Saved library state, inventory or native identity differs');
+  if(library&&(!equal(value.state,written)||!equal(value.libraryEvidence,{...libraryEvidence,inventory:{...libraryEvidence.inventory,diskHash:value.diskHash}})))throw Error('Saved library state, inventory or native identity differs');
   if(taskBinding&&!equal(value.taskContext,taskContext))throw Error('Saved task controller or configuration differs');
   residentDependencies(value.state);
  }

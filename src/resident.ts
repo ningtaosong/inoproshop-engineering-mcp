@@ -20,7 +20,7 @@ import {verifyOrganizationChange,verifyStructurePage} from './resident-organizat
 import {residentTaskInventory,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 import {taskConfigurationVersion} from './task-config.js';
 
-export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create','task_call_append','task_call_replace','add_library']);
+export const residentSaveCommands=new Set(['change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','create_folder','move_object','task_update','task_create','task_call_append','task_call_replace','add_library','resolve_placeholder']);
 
 const stable=(v:any):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
 export const residentHash=(v:unknown)=>digest(stable(v));
@@ -176,7 +176,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
   if(Object.entries(inventory).some(([k,v])=>!equal(data[k],v))||data.configurationVersion!==taskConfigurationVersion(inventory)||
      data.memoryModified!==false)throw Error('Task query differs from native inventory');
  }
- if(request.command==='add_library'){
+ if(request.command==='add_library'||request.command==='resolve_placeholder'){
   if(data.changed===true){
    const saved=await verifyAutomaticSave(request,data,directory);final=saved.state;finalDeps=residentDependencies(final);finalDisk=saved.diskHash;
   }else{
@@ -337,7 +337,7 @@ export class ResidentChannel {
    if(!first)await onStart(this.identity!.pid,this.launchId!);
    await fs.mkdir(directory,{recursive:true});
    const initialDisk=await residentDisk(request.projectPath),{fileIdentity,diskHash}=initialDisk;
-   if(request.command==='add_library')await verifyLibrarySources(request,directory,this.launchId!,this.identity!);
+   if(request.command==='add_library'||request.command==='resolve_placeholder')await verifyLibrarySources(request,directory,this.launchId!,this.identity!);
    if(request.fileGuard){
     if(fileIdentity!==request.fileGuard.expectedFileIdentity||diskHash!==request.fileGuard.expectedDiskHash)
      throw new DomainError('conflict','PROJECT_FILE_CHANGED','新开请求派发前，工程文件身份或保存版本已变化');

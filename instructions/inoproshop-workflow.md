@@ -1,6 +1,6 @@
 # InoProShop 离线工程工作流程
 
-InoProShop MCP 0.63.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
+InoProShop MCP 0.64.0候选版，38项工具。先environment_inspect、session_status、project_list核对能力、身份、testMode和未决状态。纯源码问答不用工程；fixture-test-only非真实IDE。查询遵守范围/分页/覆盖，描述版本非固件。
 
 ## 连续操作优先规则
 
@@ -32,7 +32,7 @@ resident只用已迁移工具，不接管外部IDE或降级batch。手动源码�
 
 ## S5b 已有占位符的应用级显式解析
 
-设置覆盖使用既有限定操作：当用户明确要求调整一个已有库占位符时，先完整读取 `library_inspect` 和 `library_catalog`，区分默认解析、`explicit_redirection` 显式覆盖与当前有效解析。只有精确 Application 库管理器中非系统、归属已确认的普通原生占位符，才可用 `library_placeholder_resolve` 设置精确已安装库。续页把查询结果的 `version` 用作 `expectedVersion`。写入时，`expectedReferenceVersion` 取自实际包含目标占位符的成功查询页的 `configurationVersion`，`referenceOperationId` 取同一页的 `operationId`。例如 `version=aaaa…` 只用于续页，`configurationVersion=bbbb…` 才用于写入；传完整值。绑定占位符原生 ID、占位符配置版本、工程磁盘版本及目录查询；返回 `conflict` 后停止本任务的后续写入和保存，报告冲突，不重试；设备或系统管理、来源不明、字段缺失或命名空间不符时停止。有效解析碰巧等于目标不算已有显式覆盖。写后及保存重开核对目标和其余引用，再真实编译并核对最终文件。此设置工具不清除覆盖，也不批量调整、转换直接引用、安装或推断运行加载；unknown 保留现场。
+设置覆盖使用既有限定操作：当用户明确要求调整一个已有库占位符时，先完整读取 `library_inspect` 和 `library_catalog`，区分默认解析、`explicit_redirection` 显式覆盖与当前有效解析。只有精确 Application 库管理器中非系统、归属已确认的普通原生占位符，才可用 `library_placeholder_resolve` 设置精确已安装库。续页把查询结果的 `version` 用作 `expectedVersion`。写入时，`expectedReferenceVersion` 取自实际包含目标占位符的成功查询页的 `configurationVersion`，`referenceOperationId` 取同一页的 `operationId`。例如 `version=aaaa…` 只用于续页，`configurationVersion=bbbb…` 才用于写入；传完整值。绑定占位符原生 ID、占位符配置版本、工程磁盘版本及目录查询；返回 `conflict` 后停止本任务的后续写入和保存，报告冲突，不重试；设备或系统管理、来源不明、字段缺失或命名空间不符时停止。有效解析碰巧等于目标不算已有显式覆盖。相同显式覆盖零写零保存。设置后核对目标及其余引用并保存一次，常驻保持打开，批处理重开核对。按任务显式编译。此设置工具不清除覆盖，也不批量调整、转换直接引用、安装或推断运行加载；unknown 保留现场。
 
 清除已有应用显式覆盖时，独立使用 `library_placeholder_clear`；仅已验 1.9.1.6／AM610 3.5.11.11、普通 CAA Mathematics、默认3.5.11.0／覆盖3.5.7.0／MATH。目标页证据和版本取法同上，无覆盖拒绝。只清除覆盖，保留原占位符、默认声明及其余内容，自动保存重开核对。返回实际解析原文；不保证回到默认版本或已加载，native-unresolved 与字段缺失/读取失败不同，旧编译证据失效。用户另要求指定解析而不符合时报告并停止后续写入，不重新设置覆盖。冲突、unknown、保存重开或退出缺证遵守统一停止规则。
 

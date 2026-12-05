@@ -92,7 +92,7 @@ class LibraryCases(unittest.TestCase):
             return dict(scheme=ready['scheme'],beforeDisk=ready['beforeDisk'],requestHash=ready['requestHash'],readyHash=c.digest(ready))
         self.session=c.ResidentSession(self.adapter,lambda:self.disk,lambda n,v:self.evidence.update({n:copy.deepcopy(v)}),authorize_save=authorize)
 
-    def add_request(self,**change):
+    def add_request(self,command='add_library',**change):
         inv=self.call()['data']
         cat=self.catalog()['data']['catalogInventory']
         self.evidence.clear()
@@ -100,9 +100,150 @@ class LibraryCases(unittest.TestCase):
             managerId=self.manager.guid,maxReferences=2000,expectedDiskHash=self.disk,expectedResidentVersion=inv['residentVersion'],
             expectedReferenceVersion=inv['libraryInventory']['configurationVersion'],referenceCaptureHash=inv['libraryCaptureHash'],
             installedIdentity=cat['entries'][0]['identity'],expectedCatalogVersion=cat['catalogVersion'],expectedNamespace='MATH')
+        if command=='resolve_placeholder':
+            del args['expectedNamespace']
+            args.update(placeholderReferenceId=self.ref.id,expectedPlaceholderVersion=inv['libraryInventory']['placeholderConfigurationVersion'],
+                expectedExplicitRedirection=self.ref.get_redirection())
         args.update(change)
-        return self.session.handle(dict(command='add_library',operationId=str(uuid.uuid4()),requestId='native-add',directory='fixture',
+        return self.session.handle(dict(command=command,operationId=str(uuid.uuid4()),requestId='native-add',directory='fixture',
             savePolicy='resident-confirmed-change-save-v1',initialDisk=dict(diskHash=self.disk),args=args))
+
+    def setup_placeholder(self):
+        self.setup_add()
+        self.adapter.placeholder_complete=reader.complete_placeholder_inventory
+        ref=self.ref
+        ref.name='#Demo';ref.namespace='MATH'
+        ref.effective_resolution=u'None';ref.resolution_info=None
+        ref.explicit=None
+        ref.get_redirection=lambda:ref.explicit
+        def redirect(display):
+            self.writes+=1
+            ref.explicit=display;ref.is_redirected=True
+            ref.effective_resolution=display;ref.resolution_info=u'占位符重定向解析'
+        ref.set_redirection=redirect
+        self.manager.references=[ref]
+
+    def test_resolve_placeholder_saves_and_exact_override_is_noop(self):
+        for old in (None,'old explicit'):
+            self.setUp();self.setup_placeholder()
+            if old:
+                self.ref.explicit=old;self.ref.is_redirected=True;self.ref.effective_resolution=old
+            first=self.add_request('resolve_placeholder')
+            self.assertEqual(first['status'],'succeeded',first)
+            data=first['data']
+            self.assertEqual(data['targetBefore']['rawFields']['explicit_redirection'],old)
+            self.assertEqual(data['targetAfter']['rawFields']['explicit_redirection'],self.installed.displayname)
+            self.assertEqual(data['targetAfter']['rawFields']['default_resolution'],self.ref.default_resolution)
+            self.assertNotEqual(data['beforePlaceholderVersion'],data['placeholderVersion'])
+            self.assertEqual(self.evidence['save-read-first.json'],self.evidence['save-read-second.json'])
+            self.assertFalse(data['reopened'])
+            second=self.add_request('resolve_placeholder')
+            self.assertEqual(second['status'],'succeeded',second)
+            self.assertTrue(second['data']['noOp'])
+            self.assertEqual(second['data']['targetBefore'],second['data']['targetAfter'])
+            self.assertEqual(self.evidence['library-after.json'],self.evidence['before.json'])
+            self.assertEqual((self.writes,self.saves),(1,1))
+            self.assertNotIn('dispatch.json',self.evidence)
+
+    def test_resolve_placeholder_rejects_unowned_or_stale_without_dispatch(self):
+        for fault in ('system','managed','effective','resolver','namespace','stale','expected','duplicate'):
+            self.setUp();self.setup_placeholder()
+            args={}
+            if fault=='system':self.ref.system_library=True
+            if fault=='managed':self.ref.is_managed=True
+            if fault=='effective':self.ref.effective_resolution=self.installed.displayname
+            if fault=='resolver':self.ref.resolution_info=u'设备解析'
+            if fault=='namespace':self.ref.namespace='OTHER'
+            if fault=='stale':args['expectedPlaceholderVersion']='e'*64
+            if fault=='expected':args['expectedExplicitRedirection']='other'
+            if fault=='duplicate':self.manager.references.append(self.ref)
+            result=self.add_request('resolve_placeholder',**args)
+            self.assertEqual(result['status'],'conflict',(fault,result))
+            self.assertNotIn('dispatch.json',self.evidence)
+            self.assertEqual((self.writes,self.saves),(0,0))
+
+    def test_resolve_releases_only_the_previous_explicit_library_on_version_switch(self):
+        def handle(key,file):return type('Library',(),dict(handle=key,path=file,primary=False,library=True))()
+        for fault in ('none','wrong-old','old-namespace','ambiguous-catalog','duplicate-open','no-explicit',
+                      'release-only','reuse-key','wrong-new','extra-open','lost-other','changed-other','saved-drift'):
+            self.setUp();self.setup_placeholder()
+            old=Installed();old.displayname='Math 0';old.default_namespace='MATH';old.version='0'
+            self.repo.rows.append(old)
+            old_file=os.path.abspath('Math-0.library');new_file=os.path.abspath('Math-1.library')
+            self.repo.get_file_path=lambda lib:new_file if lib is self.installed else old_file
+            if fault=='old-namespace':old.default_namespace='OTHER'
+            if fault=='ambiguous-catalog':
+                duplicate=copy.copy(old);duplicate.company='Other company';self.repo.rows.append(duplicate)
+            if fault!='no-explicit':
+                self.ref.explicit=old.displayname;self.ref.effective_resolution=old.displayname;self.ref.is_redirected=True
+            projects=self.adapter.projects.all
+            prior=handle(5,os.path.abspath('other.library') if fault=='wrong-old' else old_file)
+            other=handle(6,old_file if fault=='duplicate-open' else os.path.abspath('keep.library'))
+            projects.extend([prior,other])
+            redirect=self.ref.set_redirection
+            def switch(display):
+                redirect(display);projects.remove(prior)
+                if fault!='release-only':projects.append(handle(5 if fault=='reuse-key' else 7,old_file if fault=='wrong-new' else new_file))
+                if fault=='extra-open':projects.append(handle(8,new_file))
+                if fault=='lost-other':projects.remove(other)
+                if fault=='changed-other':other.path=old_file
+            self.ref.set_redirection=switch
+            if fault=='saved-drift':
+                save=self.adapter.project.save
+                def drift():
+                    save();other.path=old_file
+                self.adapter.project.save=drift
+            cat,_=self.adapter.catalog_reader(True)
+            selected=next(r['identity'] for r in cat['entries'] if r['displayName']==self.installed.displayname)
+            result=self.add_request('resolve_placeholder',installedIdentity=selected)
+            if fault=='none':
+                self.assertEqual(result['status'],'succeeded',result)
+                self.assertEqual(self.evidence['save-read-second.json']['state'],self.evidence['after.json']['state'])
+                repeat=self.add_request('resolve_placeholder',installedIdentity=selected)
+                self.assertTrue(repeat['data']['noOp'],repeat)
+            else:
+                self.assertEqual(result['status'],'unknown',(fault,result))
+                self.assertIsNotNone(self.session.poison)
+            self.assertEqual((self.writes,self.saves),(1,int(fault in ('none','saved-drift'))),fault)
+
+    def test_resolve_placeholder_rejects_other_state_and_partial_setter(self):
+        for fault in ('partial','default','other','source','effective','wrong-handle'):
+            self.setUp();self.setup_placeholder()
+            other=Ref();other.id='2';other.name='#Other';other.namespace='OTHER'
+            self.manager.references.append(other)
+            redirect=self.ref.set_redirection
+            def changed(display):
+                redirect(display)
+                if fault=='partial':raise RuntimeError('partial setter')
+                if fault=='default':self.ref.default_resolution='changed'
+                if fault=='other':other.default_resolution='changed'
+                if fault=='source':self.app.children[0].textual_implementation.text='changed'
+                if fault=='effective':self.ref.effective_resolution='other'
+                if fault=='wrong-handle':
+                    self.adapter.projects.all.append(type('Library',(),dict(handle=7,path=os.path.abspath('wrong.library'),primary=False,library=True))())
+            self.ref.set_redirection=changed
+            result=self.add_request('resolve_placeholder')
+            self.assertEqual(result['status'],'unknown',(fault,result))
+            self.assertTrue(result['data']['firstError']['dispatched'])
+            self.assertEqual((self.writes,self.saves),(1,0))
+            self.assertIsNotNone(self.session.poison)
+
+    def test_resolve_placeholder_checks_after_final_permission_on_repeat(self):
+        for fault in ('source','disk'):
+            self.setUp();self.setup_placeholder()
+            self.assertEqual(self.add_request('resolve_placeholder')['status'],'succeeded')
+            checks=[]
+            def permission(oid):
+                checks.append(oid)
+                if len(checks)==2:
+                    if fault=='disk':self.disk='c'*64
+                    else:self.app.children[0].textual_implementation.text='changed'
+            self.adapter.method_permission=permission
+            result=self.add_request('resolve_placeholder')
+            self.assertEqual(result['status'],'conflict',result)
+            self.assertIsNotNone(self.session.poison)
+            self.assertNotEqual(self.evidence['library-after.json'],self.evidence['before.json'])
+            self.assertEqual((self.writes,self.saves),(1,1))
 
     def test_direct_add_and_exact_noop(self):
         self.setup_add()
