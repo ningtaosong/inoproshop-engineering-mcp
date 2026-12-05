@@ -108,6 +108,7 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
           effective_resolution:n.installed.displayName,resolution_info:'占位符重定向解析'});
         }else manager.directLibraries.push({id:'123',name:n.installed.displayName,namespace:n.installed.defaultNamespace,
          is_placeholder:false,is_managed:true,system_library:false,optional:false,qualified_only:false});
+        if(resolving&&n.releaseLibraryOnResolve)delete n.state.openedProjects[n.releaseLibraryOnResolve];
         if(n.openLibraryOnAdd)n.state.openedProjects['77']={handle:77,path:n.installed.repositoryFile,library:true,primary:false};
         const inventory=n.captureLibraries(n.state,req.args,req.diskHash);
         libraryPost=resolving?{inventory}:{inventory,managed:n.managedLibraries(inventory)};
@@ -822,7 +823,7 @@ async function addLibraryFixture(t,placeholder=false,prepareReferences){
    directLibraries:placeholder?[{id:'3607926379',name:'#Demo',namespace:'MATH',is_placeholder:true,is_managed:false,system_library:false,
     optional:false,qualified_only:false,placeholder_name:'Demo',default_resolution:'original default',explicit_redirection:null,is_redirected:false,
     effective_resolution:'None',resolution_info:null,resolver_guid:'original resolver'}]:[],declaration:null,implementation:null,embeddedObjectTypes:[]};
-  if(prepareReferences)prepareReferences(s.nodes[id].directLibraries,entry);
+  if(prepareReferences)prepareReferences(s.nodes[id].directLibraries,entry,s);
  }});
  f.n.installed=entry;
  f.n.captureCatalog=()=>{
@@ -970,6 +971,37 @@ test('resident placeholder verification independently rejects other reference, s
  ]){
   const view=structuredClone(after);mutate(view.state);await assert.rejects(verify(view));
  }
+});
+test('resident placeholder version switch binds the released old handle and preserves the saved state through EOF',async t=>{
+ const fields={displayName:'数学, 0.9 (试验)',company:'试验',title:'数学',version:'0.9',defaultNamespace:'MATH',repositoryFile:path.resolve('数学-0.9.library')};
+ const prior={identity:hash(Object.values(fields)),...fields};
+ const f=await addLibraryFixture(t,true,(refs,entry,state)=>{
+  Object.assign(refs[0],{explicit_redirection:prior.displayName,effective_resolution:prior.displayName,is_redirected:true});
+  state.openedProjects['76']={handle:76,path:prior.repositoryFile,primary:false,library:true};
+ });
+ const catalog=f.n.captureCatalog;
+ f.n.captureCatalog=()=>{
+  const c=catalog();c.entries.push(prior);c.entries.sort((a,b)=>a.identity.localeCompare(b.identity));c.total=c.entries.length;
+  return {...c,catalogVersion:catalogVersion(c)};
+ };
+ f.n.releaseLibraryOnResolve='76';f.n.openLibraryOnAdd=true;
+ const changed=await f.add(await f.evidence(),'switch-version');assert.equal(changed.status,'succeeded',JSON.stringify(changed));
+ const req=f.n.requests.at(-1),dir=req.directory;
+ const [before,after]=await Promise.all(['before','after'].map(n=>readJson(path.join(dir,n+'.json'))));
+ const verify=(b,a)=>verifyLibraryChange(req,b,a,dir,changed.data,true);
+ await verify(before,after);
+ for(const mutate of [
+  (b,a)=>{b['76'].path=f.n.installed.repositoryFile;},(b,a)=>{b['76'].primary=true;},(b,a)=>{b['76'].library=false;},
+  (b,a)=>{a['77'].path=prior.repositoryFile;},(b,a)=>{a['77'].primary=true;},(b,a)=>{a['77'].library=false;},
+  (b,a)=>{b['71']=a['71']={...b['76'],handle:71};},(b,a)=>{delete a['77'];},
+  (b,a)=>{a['76']={...a['77'],handle:76};delete a['77'];},(b,a)=>{a['78']={...a['77'],handle:78};}
+ ]){
+  const b=structuredClone(before),a=structuredClone(after);mutate(b.state.openedProjects,a.state.openedProjects);
+  await assert.rejects(verify(b,a));
+ }
+ assert.equal((await f.add(await f.evidence(),'verify-switch')).data.noOp,true);
+ assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[1,1,0]);
+ await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');assert.deepEqual(end.errors,[]);
 });
 test('resident placeholder resolution binds the target/version and rejects unconfirmed save or no-op',async t=>{
  for(const fault of ['saved-library-handle','save-receipt-missing','noop-source','noop-disk','noop-missing'])await t.test(fault,async t=>{

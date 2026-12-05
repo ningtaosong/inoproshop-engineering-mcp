@@ -230,6 +230,27 @@ function verifyLibraryEditState(before:any,after:any,manager:any,row:any){
     throw Error('Unrelated project state changed during library edit');
 }
 
+function placeholderOpenedBefore(before:any,after:any,plan:any,row:any){
+  const opened=before.openedProjects,remaining=after.openedProjects;
+  const removed=Object.keys(opened).filter(key=>!Object.hasOwn(remaining,key));
+  if(!removed.length)return opened;
+  const added=Object.keys(remaining).filter(key=>!Object.hasOwn(opened,key));
+  const f=plan.target.rawFields,explicit=f.explicit_redirection;
+  const matches=plan.catalog.entries.filter((r:any)=>r.displayName===explicit&&r.defaultNamespace===f.namespace);
+  if(removed.length!==1||added.length!==1||!explicit||explicit!==f.effective_resolution||matches.length!==1)
+    throw Error('Unconfirmed previous placeholder library handle');
+  // verifyCatalogInventory already bound every identity to all six native fields.
+  const previous=matches[0],file=previous.repositoryFile;
+  if(!previous.identity||!path.isAbsolute(file)||pathKey(file)===pathKey(row.repositoryFile))
+    throw Error('Unconfirmed previous installed library');
+  const keys=Object.keys(opened).filter(key=>path.isAbsolute(opened[key].path)&&pathKey(opened[key].path)===pathKey(file));
+  const [key]=removed,h=opened[key];
+  if(!equal(keys,[key])||String(h.handle)!==key||!equal(h,{handle:Number(key),path:h.path,primary:false,library:true})||
+     String(remaining[added[0]].handle)!==added[0])throw Error('Released placeholder handle differs');
+  const kept={...opened};delete kept[key];
+  return kept;
+}
+
 async function verifyPlaceholderChange(plan:any,before:any,after:any,a:any,row:any,changed:boolean,directory:string,read:typeof readJson){
   const original=plan.references.inventory;
   verifyDirectInventory(original,before,a);
@@ -256,7 +277,8 @@ async function verifyPlaceholderChange(plan:any,before:any,after:any,a:any,row:a
     refs[target.index]={...target,rawFields:fields,resolutionStatus:'effective-resolution-reported'};
     if(!equal(inventory.references,refs))throw Error('Placeholder declaration, other references or resolution differs');
     const direct=[...manager.directLibraries];direct[target.order]=fields;
-    verifyLibraryEditState(before.state,after.state,{...manager,directLibraries:direct},row);
+    const openedProjects=placeholderOpenedBefore(before.state,after.state,plan,row);
+    verifyLibraryEditState({...before.state,openedProjects},after.state,{...manager,directLibraries:direct},row);
   }
   return {inventory,fields:{placeholderReferenceId:a.placeholderReferenceId,targetBefore:target,targetAfter:resolved,
     beforePlaceholderVersion:original.placeholderConfigurationVersion,placeholderVersion:inventory.placeholderConfigurationVersion}};

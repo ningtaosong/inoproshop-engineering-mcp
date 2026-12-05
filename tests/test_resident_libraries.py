@@ -162,6 +162,50 @@ class LibraryCases(unittest.TestCase):
             self.assertNotIn('dispatch.json',self.evidence)
             self.assertEqual((self.writes,self.saves),(0,0))
 
+    def test_resolve_releases_only_the_previous_explicit_library_on_version_switch(self):
+        def handle(key,file):return type('Library',(),dict(handle=key,path=file,primary=False,library=True))()
+        for fault in ('none','wrong-old','old-namespace','ambiguous-catalog','duplicate-open','no-explicit',
+                      'release-only','reuse-key','wrong-new','extra-open','lost-other','changed-other','saved-drift'):
+            self.setUp();self.setup_placeholder()
+            old=Installed();old.displayname='Math 0';old.default_namespace='MATH';old.version='0'
+            self.repo.rows.append(old)
+            old_file=os.path.abspath('Math-0.library');new_file=os.path.abspath('Math-1.library')
+            self.repo.get_file_path=lambda lib:new_file if lib is self.installed else old_file
+            if fault=='old-namespace':old.default_namespace='OTHER'
+            if fault=='ambiguous-catalog':
+                duplicate=copy.copy(old);duplicate.company='Other company';self.repo.rows.append(duplicate)
+            if fault!='no-explicit':
+                self.ref.explicit=old.displayname;self.ref.effective_resolution=old.displayname;self.ref.is_redirected=True
+            projects=self.adapter.projects.all
+            prior=handle(5,os.path.abspath('other.library') if fault=='wrong-old' else old_file)
+            other=handle(6,old_file if fault=='duplicate-open' else os.path.abspath('keep.library'))
+            projects.extend([prior,other])
+            redirect=self.ref.set_redirection
+            def switch(display):
+                redirect(display);projects.remove(prior)
+                if fault!='release-only':projects.append(handle(5 if fault=='reuse-key' else 7,old_file if fault=='wrong-new' else new_file))
+                if fault=='extra-open':projects.append(handle(8,new_file))
+                if fault=='lost-other':projects.remove(other)
+                if fault=='changed-other':other.path=old_file
+            self.ref.set_redirection=switch
+            if fault=='saved-drift':
+                save=self.adapter.project.save
+                def drift():
+                    save();other.path=old_file
+                self.adapter.project.save=drift
+            cat,_=self.adapter.catalog_reader(True)
+            selected=next(r['identity'] for r in cat['entries'] if r['displayName']==self.installed.displayname)
+            result=self.add_request('resolve_placeholder',installedIdentity=selected)
+            if fault=='none':
+                self.assertEqual(result['status'],'succeeded',result)
+                self.assertEqual(self.evidence['save-read-second.json']['state'],self.evidence['after.json']['state'])
+                repeat=self.add_request('resolve_placeholder',installedIdentity=selected)
+                self.assertTrue(repeat['data']['noOp'],repeat)
+            else:
+                self.assertEqual(result['status'],'unknown',(fault,result))
+                self.assertIsNotNone(self.session.poison)
+            self.assertEqual((self.writes,self.saves),(1,int(fault in ('none','saved-drift'))),fault)
+
     def test_resolve_placeholder_rejects_other_state_and_partial_setter(self):
         for fault in ('partial','default','other','source','effective','wrong-handle'):
             self.setUp();self.setup_placeholder()

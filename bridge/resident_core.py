@@ -1348,8 +1348,28 @@ def placeholder_target(inventory,args,row):
         raise Rejection('Existing resolution is not owned by the application')
     return target
 
-def resolved_placeholder_state(before,after,previous,current,target,row,oid):
-    old=previous['inventory'];new=current['inventory'];index=target['index']
+def placeholder_opened_before(before,after,plan,row):
+    opened=before['openedProjects'];remaining=after['openedProjects']
+    removed=set(opened)-set(remaining)
+    if not removed:return opened
+    added=set(remaining)-set(opened)
+    fields=plan['target']['rawFields'];explicit=fields['explicit_redirection']
+    matches=[r for r in plan['catalog']['entries'] if r['displayName']==explicit and r['defaultNamespace']==fields['namespace']]
+    if (len(removed)!=1 or len(added)!=1 or not explicit or explicit!=fields['effective_resolution'] or
+            len(matches)!=1):raise ValueError('Unconfirmed previous placeholder library handle')
+    previous=matches[0];file=previous['repositoryFile']
+    identity_fields=[previous[k] for k in ('displayName','company','title','version','defaultNamespace','repositoryFile')]
+    if (None in identity_fields or digest(identity_fields)!=previous['identity'] or not os.path.isabs(file) or
+            normalized_path(file)==normalized_path(row['repositoryFile'])):raise ValueError('Unconfirmed previous installed library')
+    keys=[k for k,h in opened.items() if os.path.isabs(h['path']) and normalized_path(h['path'])==normalized_path(file)]
+    key=removed.pop();new_key=added.pop();h=opened[key]
+    if (keys!=[key] or str(h['handle'])!=key or h!=dict(handle=int(key),path=h['path'],primary=False,library=True) or
+            str(remaining[new_key]['handle'])!=new_key):raise ValueError('Released placeholder handle differs')
+    kept=dict(opened);del kept[key]
+    return kept
+
+def resolved_placeholder_state(before,after,plan,current,row,oid):
+    target=plan['target'];old=plan['references']['inventory'];new=current['inventory'];index=target['index']
     resolved=new['references'][index]
     fields=dict(target['rawFields'],explicit_redirection=row['displayName'],effective_resolution=row['displayName'],
                 is_redirected=True,resolution_info=resolved['rawFields']['resolution_info'])
@@ -1358,7 +1378,8 @@ def resolved_placeholder_state(before,after,previous,current,target,row,oid):
         raise ValueError('Placeholder resolution, declaration or other references changed unexpectedly')
     original=before['nodes'][oid]
     direct=list(original['directLibraries']);direct[target['order']]=fields
-    if not library_edit_state_matches(before,after,oid,dict(original,directLibraries=direct),row):
+    expected=dict(before,openedProjects=placeholder_opened_before(before,after,plan,row))
+    if not library_edit_state_matches(expected,after,oid,dict(original,directLibraries=direct),row):
         raise ValueError('Other project state changed during placeholder resolution')
     return resolved
 
@@ -1735,7 +1756,7 @@ class ResidentSession(object):
                         current_refs=self.adapter.library_references(after,args,disk,row,resolving)
                         if resolving:
                             self.publish('library-resolved.json',current_refs)
-                            changed_ref=resolved_placeholder_state(before,after,plan['references'],current_refs,plan['target'],row,args['managerId'])
+                            changed_ref=resolved_placeholder_state(before,after,plan,current_refs,row,args['managerId'])
                         else:
                             self.publish('library-added.json',current_refs)
                             changed_ref=added_library_state(before,after,plan['references'],current_refs,row,args['managerId'])
