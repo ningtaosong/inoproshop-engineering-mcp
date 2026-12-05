@@ -15,7 +15,7 @@ import {singleIdentifier,IDENTIFIER_LEXER_VERSION,LEGACY_IDENTIFIER_LEXER_VERSIO
 import {variableResult,VARIABLE_PARSER_VERSION,parseDeclaration} from './variables.js';
 import {variableUsagesResult} from './variable-usages.js';
 import {boundNativeReply} from './native-output.js';
-import {residentLibraryPage} from './resident-libraries.js';
+import {residentCatalogPage,residentLibraryPage} from './resident-libraries.js';
 import {captureReply,captureSnapshot,compareReply,type Snapshot} from './comparison.js';
 import {isolationState,assertNotIsolated,maintenanceGuard} from './isolation.js';
 import {bindDirect,guardDirect} from './direct-project.js';
@@ -388,7 +388,8 @@ export class EngineeringService {
       throw new DomainError('conflict','PROJECT_NOT_ACTIVE','请求工程不是活动工程；请先明确激活目标，再使用其真实身份');
     const op:Operation={schemaVersion:1,registryVersion:1,operationId:randomUUID(),requestId,tool,args,fingerprint,status:'running',ownerPid:process.pid,startedAt:new Date().toISOString(),
       ownerIdentity:await ownProcessIdentity(),
-      ...(switching?{activation:{previousActiveProjectId:registry.activeProjectId,revision:registry.revision}}:globalQuery?{}:{project:current})};
+      ...(switching?{activation:{previousActiveProjectId:registry.activeProjectId,revision:registry.revision}}:
+        globalQuery&&!(tool==='library_catalog'&&current?.sessionMode==='resident')?{}:{project:current})};
     try {await this.publishProgress(op);} // 持久化先于队列派发和工程修改。
     catch(e:any) {
       this.persistencePoison=e.message || String(e);
@@ -628,6 +629,7 @@ export class EngineeringService {
     // The optional reopened:true field describes the batch save/reopen lifecycle.
     if((command==='task_create'||command==='task_call_append'||command==='task_call_replace')&&result.data)delete result.data.reopened;
     if(command==='libraries'&&result.status==='succeeded')return residentLibraryPage(result,args);
+    if(command==='catalog'&&result.status==='succeeded')return residentCatalogPage(result,args);
     return command==='tasks'?taskResult(result,args):result;
   }
   private publishTaskCallEvidence(file:string,value:unknown) {return atomicJson(file,value);}
@@ -1049,11 +1051,20 @@ export class EngineeringService {
     const a=op.args;
     const residentActive=this.adapter.residentOwned?.()||(await this.store.session())?.sessionMode==='resident';
     const residentCommand=op.tool==='variable_edit'?residentVariableCommands.get(a.action):({
-      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
+      project_open:'inspect',project_structure:'structure',library_inspect:'libraries',library_catalog:'catalog',folder_create:'create_folder',object_move:'move_object',task_inspect:'tasks',task_config_update:'task_update',task_create:'task_create',task_call_append:'task_call_append',task_call_replace:'task_call_replace',
       object_list:'list',object_read:'read',pou_create:'create_pou',method_create:'create_method',property_create:'create_property',
       declaration_create:'create_declaration',code_apply_change:'change',project_build:'build'
     } as Record<string,string>)[op.tool];
     if(residentActive&&!residentCommand)throw new ResidentRejectedBeforeDispatch();
+    if(op.tool==='library_catalog'&&(residentActive||op.project)){
+      const s=await this.store.session();
+      if(!op.project||s?.sessionMode!=='resident'||s.sessionId!==op.project.sessionId||s.projectId!==op.project.projectId||
+         s.applicationId!==op.project.applicationId||!this.adapter.residentOwned?.())
+        throw new DomainError('conflict','RESIDENT_RECONNECT_UNSUPPORTED','本机库目录查询受理时的常驻会话已变化或不属于本服务，未派发');
+      if((await residentDisk(s.workingPath)).diskHash!==s.diskHash)throw new DomainError('conflict','READ_DISK_CHANGED','工程磁盘版本已改变，未派发目录查询');
+      op.project={...s};
+      return this.bridge(op,'catalog',s,{...a,applicationId:s.applicationId});
+    }
     if(op.tool==='library_catalog'||op.tool==='device_catalog'){
       await maintenanceGuard();
       op.bridge={directory:this.store.file('ipc/'+op.operationId)};await this.store.saveOp(op);

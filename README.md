@@ -4,7 +4,9 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.61.0 候选版，共 38 项工具。在已打开的工程中，可用 `library_inspect` 分页查看当前 Application 各库管理器的直接引用，并按同一清单版本读取字段原文。两份 AM610 工程各实读 17 条直接引用，均核对了 `#IoStandard` 的解析说明“设备解析”，全程零修改、零保存、零编译。[常驻库查询与两端验收](docs/resident-library-inspect-0610.md)
+main 当前为 0.62.0 候选版，共 38 项工具。在已打开的工程中，可用 `library_catalog` 过滤本机已安装库、翻页，并按条目身份读取指定版本的详情。直接 MCP 和 DSH CLI 分别查询了含 1012 条记录的本机仓库，两次查询均为零修改、零保存、零编译。[本机已安装库目录查询与验收](docs/resident-library-catalog-0620.md)
+
+在已打开的工程中，可用 `library_inspect` 分页查看当前 Application 各库管理器的直接引用，并按同一清单版本读取字段原文。两份 AM610 工程各实读 17 条直接引用，均核对了 `#IoStandard` 的解析说明“设备解析”，全程零修改、零保存、零编译。[常驻库查询与两端验收](docs/resident-library-inspect-0610.md)
 
 在已验 AM610 工程中，常驻模式还可将已有普通周期任务的一条调用原位替换为同一 Application 的另一个根级 ST PROGRAM。替换保留该行备注、相邻调用及任务配置，自动保存原路径一次，并保持工程打开。[原位替换范围与两端验收](docs/resident-task-call-replace-0600.md)
 
@@ -222,7 +224,7 @@ INOPRO_RESPONSE_WAIT_MS = '15000'
 | 变量 | `variable_inspect` | 从源码定位变量声明、类型、显式初值及具名聚合初始化的直接成员。 |
 | 变量 | `variable_usages` | 查询指定声明在普通 ST 程序简单赋值中的静态用法，结果限于已检查且受支持的源码。 |
 | 变量 | `variable_edit` | 批处理可新增普通变量、修改限定类型，或编辑变量和聚合成员的显式初值。驻留模式可为根级普通非空 STRUCT 增加一个无初值的 BOOL、DINT 或 TIME 字段。main 的 0.47.0 支持普通变量新增、初值替换和补写，范围含根级无子对象普通 ST 功能块已有的唯一普通输入、输出区。 |
-| 库 | `library_catalog` | 查询本机已安装的库、版本和厂商。 |
+| 库 | `library_catalog` | 在常驻或批处理模式下过滤本机已安装库、分页查看结果，并按条目身份读取指定版本的详情。 |
 | 库 | `library_inspect` | 在常驻或批处理模式下分页查看工程直接引用，分别读取占位符的默认声明、显式覆盖和当前有效解析。 |
 | 库 | `library_reference_add` | 将本机已安装库的指定版本添加为当前 Application 的直接引用。 |
 | 库 | `library_placeholder_resolve` | 为已有普通占位符设置应用级显式覆盖，指定要解析到的库版本。 |

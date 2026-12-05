@@ -17,6 +17,19 @@ class Ref(object):
     is_redirected=False
     def get_redirection(self):return None
 
+class Installed(object):
+    displayname='库😀, 1';company='厂商';title='库😀';version='1';default_namespace=''
+
+class Repository(object):
+    repositories=[]
+    def __init__(self,rows):
+        self.rows=rows
+        self.calls=[]
+    def get_all_libraries(self,hide_shadowed):
+        self.calls.append(hide_shadowed)
+        return self.rows
+    def get_file_path(self,row):return '库😀.library'
+
 class LibraryCases(unittest.TestCase):
     def setUp(self):
         base=PublicAdapterCases('test_public_open_once_and_owned_replace')
@@ -40,6 +53,40 @@ class LibraryCases(unittest.TestCase):
         args=dict(projectId='10000000-0000-4000-8000-000000000012',applicationId=APP,targetKind='application',offset=0,limit=1,maxReferences=2000)
         args.update(changes)
         return self.session.handle(dict(operationId=str(uuid.uuid4()),command='libraries',args=args))
+    def catalog(self,**args):
+        return self.session.handle(dict(operationId=str(uuid.uuid4()),command='catalog',args=dict(args,applicationId=APP)))
+    def test_installed_catalog_reenumerates_the_native_repository(self):
+        repo=Repository([Installed()])
+        self.adapter.catalog_reader=lambda:reader.read_installed_inventory(repo,c.text_type)[0]
+        first=self.catalog()
+        self.assertEqual(first['status'],'succeeded',first)
+        catalog=first['data']['catalogInventory']
+        fields=['库😀, 1','厂商','库😀','1','','库😀.library']
+        self.assertEqual(catalog['entries'][0]['identity'],c.digest(fields))
+        self.assertEqual(catalog['entries'][0]['defaultNamespace'],'')
+        self.assertTrue(catalog['enumerationComplete'])
+        self.assertEqual(self.evidence['before.json'],self.evidence['catalog-after.json'])
+        class MissingField(Installed):
+            @property
+            def version(self):raise ValueError('缺版本')
+        repo.rows.append(MissingField())
+        next_read=self.catalog(expectedVersion=catalog['catalogVersion'],offset=1)['data']
+        changed=next_read['catalogInventory']
+        self.assertNotEqual(changed['catalogVersion'],catalog['catalogVersion'])
+        self.assertEqual(changed['failures'],[dict(stage='library-field',field='version',reason='缺版本')])
+        self.assertEqual(changed['entries'][0]['version'],None)
+        self.assertEqual(changed['entries'][0]['identity'],None)
+        self.assertEqual(repo.calls,[False,False])
+        self.assertEqual((next_read['saveCalls'],next_read['compileCalls'],next_read['memoryModified']),(0,0,False))
+    def test_installed_catalog_rejects_project_change_during_read(self):
+        def capture():
+            self.app.children[0].textual_implementation.text='changed'
+            return reader.read_installed_inventory(Repository([]),c.text_type)[0]
+        self.adapter.catalog_reader=capture
+        result=self.catalog()
+        self.assertEqual(result['status'],'conflict',result)
+        self.assertNotEqual(self.evidence['before.json'],self.evidence['catalog-after.json'])
+        self.assertIsNotNone(self.session.poison)
     def test_owned_inventory_and_continuation(self):
         first=self.call();self.assertEqual(first['status'],'succeeded',first)
         data=first['data'];inventory=data['libraryInventory']

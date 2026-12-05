@@ -1,11 +1,73 @@
 import path from 'node:path';
-import type {Reply} from './contracts.js';
-import {libraryInventoryResult} from './libraries.js';
+import {DomainError,reply,type Reply} from './contracts.js';
+import {catalogResult,LIB_CATALOG_SCHEME,libraryInventoryResult} from './libraries.js';
 import {residentHash,verifyResidentCompletion} from './resident.js';
 import {canonical,digest,readJson} from './storage.js';
 
 const equal=(a:unknown,b:unknown)=>canonical(a)===canonical(b);
 const managerType='adb5cb65-8e1d-4a00-b70a-375ea27582f3';
+
+export function residentCatalogPage(raw:Reply,args:any):Reply {
+  const {catalogInventory,...session}=raw.data!;
+  let page:Reply;
+  try {
+    page=catalogResult({...raw,data:catalogInventory as Record<string,unknown>},args);
+  }catch(error){
+    // Preserve the existing public projector's rejection even after a verified native read.
+    if(!(error instanceof DomainError)||error.code!=='INSTALLED_CATALOG_UNCONFIRMED')throw error;
+    page={...reply(error.status,error.message),error:{code:error.code,message:error.message}};
+  }
+  if(page.status!=='succeeded')return {...raw,data:{...session,libraryPageError:{status:page.status,summary:page.summary,error:page.error}}};
+  return {...page,data:{...session,...page.data}};
+}
+
+export async function verifyResidentCatalog(result:Reply,directory:string,before:any) {
+  const data=result.data!,inventory=data.catalogInventory as any;
+  if(data.memoryModified!==false||!equal(await readJson(path.join(directory,'catalog-after.json')),before))
+    throw Error('Installed catalog read changed project ownership, state or disk');
+  if(inventory.identityScheme!==LIB_CATALOG_SCHEME||!Array.isArray(inventory.failures)||!Array.isArray(inventory.entries)||
+     !Array.isArray(inventory.repositories)||inventory.total!==inventory.entries.length||
+     inventory.enumerationComplete!==(inventory.failures.length===0))
+    throw Error('Installed library catalog coverage differs');
+  const less=(a:string[],b:string[])=>a[0]<b[0]||a[0]===b[0]&&a[1]<b[1];
+  let previous:string[]|undefined;
+  const identities=new Set<string>(),duplicates=new Set<string>();
+  const getters=['displayname','company','title','version','default_namespace','library-file'];
+  const missing:string[]=[];
+  const versionRows=[];
+  for(const row of inventory.entries){
+    const fields=[row.displayName,row.company,row.title,row.version,row.defaultNamespace,row.repositoryFile];
+    if(fields.some(v=>v!==null&&typeof v!=='string')||row.identity!==(fields.includes(null)?null:residentHash(fields)))
+      throw Error('Installed library identity differs from native fields');
+    fields.forEach((value,index)=>{if(value===null)missing.push(getters[index]);});
+    versionRows.push([row.identity,...fields]);
+    const key=[row.identity??'',row.displayName??''];
+    if(previous&&less(key,previous))throw Error('Installed library order differs');
+    previous=key;
+    if(row.identity){if(identities.has(row.identity))duplicates.add(row.identity);identities.add(row.identity);}
+  }
+  const issues=inventory.failures.filter((f:any)=>f.stage==='identity');
+  if(!equal(issues,duplicates.size?[{stage:'identity',reason:'Native catalog contains duplicate exact identity',count:duplicates.size}]:[]))
+    throw Error('Installed library duplicate identity evidence differs');
+  const failed:string[]=[];
+  for(const issue of inventory.failures){
+    if(typeof issue.reason!=='string'||!['repositories','enumeration','library-field','library-file','identity'].includes(issue.stage))
+      throw Error('Installed library failure provenance differs');
+    if(issue.stage==='library-field'){
+      if(!getters.slice(0,5).includes(issue.field))throw Error('Unknown installed library getter failure');
+      failed.push(issue.field);
+    }
+    if(issue.stage==='library-file')failed.push(issue.stage);
+  }
+  if(!equal(missing.sort(),failed.sort()))throw Error('Installed library missing fields differ from recorded getter failures');
+  for(const [i,row] of inventory.repositories.entries()){
+    if(!Array.isArray(row)||row.length!==2||row.some(v=>typeof v!=='string')||i>0&&less(row,inventory.repositories[i-1]))
+      throw Error('Library repository field or order differs');
+  }
+  // The native digest sorts failure-object keys; the public batch projector uses wire order.
+  if(inventory.catalogVersion!==residentHash([LIB_CATALOG_SCHEME,versionRows,inventory.repositories,inventory.failures]))
+    throw Error('Installed library native catalog version differs');
+}
 
 export function residentLibraryPage(raw:Reply,args:any):Reply {
   const {libraryInventory, ...session}=raw.data as {libraryInventory:Record<string,unknown>;readOrigin:unknown};

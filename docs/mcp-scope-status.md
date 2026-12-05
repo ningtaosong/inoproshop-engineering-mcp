@@ -1,5 +1,7 @@
 # MCP 当前范围与剩余主线
 
+0.62.0 功能分支已验证常驻本机已安装库目录。两端从同一 IDE 仓库枚举 1012 条，按过滤结果分页并读取所选版本的精确详情，全部工程请求为只读。[常驻安装库目录实测](resident-library-catalog-0620.md)
+
 main 已包含 0.61.0 常驻工程直接库引用查询。两端均实读 17 条，覆盖同清单分页和字段原文读取，并以零修改、零保存、零编译正常关闭。DSH 日常 CLI 已切换到固定版 `0.61.0-72c5bedb1868`，回退版为 0.60.0。[常驻库查询实测](resident-library-inspect-0610.md)
 
 0.60.0 已合入 main，并在两份独立 AM610 工程验证常驻 `task_call_replace`。MainTask 三条调用中仅替换第 2 条，原中文备注及两侧调用顺序保持，两端各保存一次并显式编译通过。DSH 有 17 次状态查询偏离提示规定的参数形式。0.60.0 部署时，日常 CLI 使用固定版 `0.60.0-910804607861`，回退版为 0.59.0，当时安排先做库查询。[范围、实际工程结果与此前停止记录](resident-task-call-replace-0600.md)
@@ -51,7 +53,7 @@ main 的 0.57.0 候选已在两份独立工程验证 `task_inspect` 和 `task_co
 | `variable_inspect` | 0.17 既有基线 | [声明与初始化成员定位](variables.md)，保留解析缺口 |
 | `variable_usages` | 原路线 S7a | [限定 ST 静态用法查询](variable-usages.md)，不能证明全工程无引用 |
 | `library_inspect` | 批处理基线、0.61 常驻日常版 | 分别读取[直接引用、默认声明、显式覆盖和有效解析](library-inspect.md)；[常驻分页和字段原文](resident-library-inspect-0610.md)已在两份独立工程验证 |
-| `library_catalog` | 原路线 S5a | [本机已安装库身份目录](library-reference-add.md)，不代表工程已引用 |
+| `library_catalog` | 批处理基线、0.62 常驻功能分支 | [本机已安装库身份目录](library-reference-add.md)；[常驻过滤、分页和精确身份详情](resident-library-catalog-0620.md)已在两份独立工程验证 |
 | `library_reference_add` | 原路线 S5a | [精确直接库引用添加](library-reference-add.md)，不是安装／卸载库 |
 | `library_placeholder_resolve` | 原路线 S5b | [普通占位符应用级显式覆盖](library-placeholder-resolve.md) |
 | `library_placeholder_clear` | S5 后续细分 | [限定组合的覆盖清除](library-placeholder-clear.md)，保留引用，不保证默认回退 |

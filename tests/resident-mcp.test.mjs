@@ -10,8 +10,8 @@ import {residentOrganization,verifyOrganizationChange} from '../dist/resident-or
 import {FOLDER_NATIVE,ORGANIZATION_SCHEME} from '../dist/organization.js';
 import {nativeInventoryResult} from '../dist/queries.js';
 import {toolOutput} from '../dist/native-output.js';
-import {LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,libraryConfigurationVersion,placeholderConfigurationVersion} from '../dist/libraries.js';
-import {verifyResidentLibraries} from '../dist/resident-libraries.js';
+import {LIB_CONFIG_SCHEME,LIB_PLACEHOLDER_SCHEME,catalogVersion,libraryConfigurationVersion,placeholderConfigurationVersion} from '../dist/libraries.js';
+import {verifyResidentCatalog,verifyResidentLibraries} from '../dist/resident-libraries.js';
 import {continuedEarlyOpen} from '../dist/resident-early-open.js';
 import {ServiceLifecycle,releaseObservedLease} from '../dist/service-lifecycle.js';
 import {ownProcessIdentity} from '../dist/lease-process.js';
@@ -236,6 +236,10 @@ async function fixture(t,{omitApplication=false,onOpening,readReceipts=false,ini
      data.readOrigin={kind:a.expectedVersion?'recorded-inventory':'ide',inventoryOperationId:id};
      await put('library-after.json',{state:before,diskHash:req.diskHash});
     }
+    if(req.command==='catalog'){
+     data.catalogInventory=n.captureCatalog();
+     await put('catalog-after.json',{state:before,diskHash:req.diskHash});
+    }
     if(req.command==='structure'){
      const a=req.args;
      if(!a.expectedVersion){
@@ -346,7 +350,7 @@ test('resident dispatched path: genuinely different file snapshot still freezes 
  const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);assert.equal(f.n.writes,0);
 });
 test('resident service: stale memory is zero-write rejection; later new read and explicit change supported',async t=>{const f=await fixture(t),r=await f.read();f.n.state.nodes[OBJ].implementation='x := 3;';assert.equal((await f.change(r,'stale')).status,'conflict');assert.equal(f.n.writes,0);assert.equal((await f.change(await f.read(),'new')).status,'succeeded');});
-test('resident service: unadapted save/create/copy/variables never use batch path',async t=>{const f=await fixture(t);for(const name of ['project_save','project_create','project_open_copy','variable_edit','library_catalog']){const r=await f.call(name,{...f.target,requestId:name});assert.equal(r.status,'unsupported',JSON.stringify(r));assert.equal(r.error.code,'RESIDENT_TOOL_NOT_ADAPTED');}assert.equal(f.n.requests.length,1);});
+test('resident service: unadapted save/create/copy/variables never use batch path',async t=>{const f=await fixture(t);for(const name of ['project_save','project_create','project_open_copy','variable_edit','device_catalog']){const r=await f.call(name,{...f.target,requestId:name});assert.equal(r.status,'unsupported',JSON.stringify(r));assert.equal(r.error.code,'RESIDENT_TOOL_NOT_ADAPTED');}assert.equal(f.n.requests.length,1);});
 test('resident same-path file replacement is blocked even with identical bytes',async t=>{const f=await fixture(t);await fs.rename(f.file,f.file+'.original');await fs.copyFile(f.file+'.original',f.file);const r=await f.read();assert.equal(r.error.code,'RESIDENT_FILE_REPLACED');assert.equal(f.n.requests.length,1);});
 for(const fault of ['wrong-path','saved','missing-completion','exit'])test('resident evidence failure freezes without retry: '+fault,async t=>{const f=await fixture(t);f.n.fault=fault;const r=await f.read();assert.equal(r.status,'unknown',JSON.stringify(r));const count=f.n.requests.length;await f.read();assert.equal(f.n.requests.length,count);assert.equal(f.n.launches,1);});
 test('resident list independent result identity check',async t=>{const f=await fixture(t);f.n.fault='list-row';const r=await f.call('object_list',{...f.target,offset:0,limit:50});assert.equal(r.status,'unknown');});
@@ -768,6 +772,69 @@ async function libraryFixture(t,reverse=false){
  };
  return f;
 }
+test('resident installed catalog keeps global input, fresh versions, exact rows and public refusals through EOF',async t=>{
+ const f=await fixture(t),rows=[];
+ const row=(title)=>{const fields=[title+', 1','厂商',title,'1','',title+'.library'];return {identity:hash(fields),displayName:fields[0],company:fields[1],title,version:'1',defaultNamespace:'',repositoryFile:fields[5]};};
+ rows.push(row('甲😀'),row('乙'));
+ let captures=0;
+ f.n.captureCatalog=()=>{
+  captures++;
+  const entries=structuredClone(rows).sort((a,b)=>a.identity<b.identity?-1:a.identity>b.identity?1:0);
+  const count=entries.length-new Set(entries.map(r=>r.identity)).size;
+  const failures=count?[{count,reason:'Native catalog contains duplicate exact identity',stage:'identity'}]:[];
+  const inv={identityScheme:'installed-libraries-v1',entries,repositories:[['库','目录']],failures,total:entries.length,enumerationComplete:!count};
+  return {...inv,catalogVersion:catalogVersion(inv)};
+ };
+ const read=async a=>{
+  const r=await f.call('library_catalog',schemas.library_catalog.parse(a));
+  assert.equal(r.status,'succeeded',JSON.stringify(r));
+  const op=await f.service.store.operation(r.operationId);assert.equal(op.project.sessionId,f.opened.data.session.sessionId);assert(op.resident);
+  const view=toolOutput(r).structuredContent;outputSchemas.library_catalog.parse(view);
+  const status=await f.call('operation_status',{operationId:r.operationId});assert.deepEqual(toolOutput(status).structuredContent,view);
+  return view;
+ };
+ const first=await read({limit:1}),v=first.data.catalogVersion;
+ assert.equal(first.data.page.nextOffset,1);
+ const op=await f.service.store.operation(first.operationId),dir=op.bridge.directory;
+ const before=await readJson(path.join(dir,'before.json')),raw=await readJson(path.join(dir,'result.json'));
+ for(const mutate of [
+  d=>{d.entries[0].identity='f'.repeat(64);},
+  d=>{d.entries.reverse();},
+  d=>{d.repositories.push(['A','repository']);},
+  d=>{d.total++;},
+  d=>{d.entries[0].title=null;d.entries[0].identity=null;},
+  d=>{d.failures=[{reason:'not observed',stage:'library-file'}];d.enumerationComplete=false;}
+ ]){
+  const forged=structuredClone(raw),d=forged.data.catalogInventory;mutate(d);d.catalogVersion=catalogVersion(d);
+  await assert.rejects(verifyResidentCatalog(forged,dir,before));
+ }
+ const changed=structuredClone(before);changed.state.nodes[OBJ].implementation+='changed';
+ await assert.rejects(verifyResidentCatalog(raw,dir,changed),/changed project/);
+ assert.equal((await read({offset:1})).data.entries.length,1);
+ assert.equal((await read({query:'😀',expectedVersion:v})).data.entries[0].title,'甲😀');
+ assert.deepEqual((await read({detailIdentity:rows[1].identity})).data.entries,[rows[1]]);
+ assert.equal((await read({maxEntries:1})).data.scope.truncated,true);
+ assert.equal((await read({offset:3})).error.code,'CATALOG_PAGE_OUT_OF_RANGE');
+ assert.equal((await read({detailIdentity:'0'.repeat(64)})).error.code,'LIBRARY_IDENTITY_NOT_FOUND');
+ rows.pop();assert.equal((await read({expectedVersion:v})).error.code,'INSTALLED_CATALOG_CHANGED');
+ rows.push(rows[0]);assert.equal((await read({})).error.code,'INSTALLED_CATALOG_UNCONFIRMED');
+ rows.splice(0,2,row('长'.repeat(5800)));assert.equal((await read({})).error.code,'INSTALLED_CATALOG_UNCONFIRMED');
+ assert.equal(captures,10);assert.deepEqual([f.n.writes,f.n.saves,f.n.builds],[0,0,0]);
+ await closedFixture(f);const end=retainedLifecycle(f);await end.life.request('stdin-end');
+ assert.deepEqual(end.errors,[]);assert.equal(end.events[2].data.operations.length,11);
+});
+test('installed catalog cannot take over another service resident session or read after disk change',async t=>{
+ const f=await fixture(t),a=schemas.library_catalog.parse({});
+ const other=new EngineeringService(f.config,{residentOwned:()=>false,execute:()=>{throw Error('Unexpected batch launch');}});
+ const registry=await f.service.store.registry(),session=registry.projects.find(s=>s.projectId===f.target.projectId);
+ const result=()=>other.execute({tool:'library_catalog',args:a,project:session});
+ await assert.rejects(result(),e=>e.code==='RESIDENT_RECONNECT_UNSUPPORTED');
+ const switched={...session,sessionId:randomUUID()};
+ await assert.rejects(f.service.execute({tool:'library_catalog',args:a,project:switched}),e=>e.code==='RESIDENT_RECONNECT_UNSUPPORTED');
+ await fs.appendFile(f.file,'external change');
+ const changed=await f.call('library_catalog',a);assert.equal(changed.error.code,'READ_DISK_CHANGED');
+ assert.equal(f.n.requests.length,1);assert.equal(f.n.saves,0);
+});
 test('resident library pages, raw field delivery errors and status preserve normal EOF',async t=>{
  const f=await libraryFixture(t),read=a=>f.call('library_inspect',schemas.library_inspect.parse({...f.target,limit:1,...a}));
  const first=await read({});assert.equal(first.status,'succeeded',JSON.stringify(first));

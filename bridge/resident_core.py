@@ -136,13 +136,14 @@ def validate_owned_projects(proof,path,handle):
 
 class NativeProjectAdapter(object):
     """Only public open/get_children/text getters/text.replace; no business helper auto-save."""
-    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None):
+    def __init__(self,projects,path,same_reference,thread_id,observe_ownership=None,system=None,library_reader=None,catalog_reader=None):
         self.projects=projects;self.path=path;self.same_reference=same_reference
         self.thread_id=thread_id;self.thread=None;self.project=None;self.target=None;self.handle=None
         self.observe_ownership=observe_ownership;self.last_ownership=None
         self.attempts=dict(open=0,replace=0,read=0,build=0)
         self.system=system
         self.library_reader=library_reader
+        self.catalog_reader=catalog_reader
 
     def _owned(self):
         current=self.thread_id()
@@ -1229,6 +1230,14 @@ class ResidentSession(object):
         data.update(libraryInventory=inventory,libraryCaptureHash=capture_hash,readOrigin=dict(
             kind='recorded-inventory' if cached else 'ide',inventoryOperationId=source))
 
+    def read_catalog(self,before,disk,data):
+        inventory=self.adapter.catalog_reader()
+        after=self.adapter.snapshot()
+        observed_disk=self.disk_hash()
+        self.publish('catalog-after.json',dict(state=after,diskHash=observed_disk))
+        if before!=after or disk!=observed_disk:raise Conflict('Project changed during installed catalog inspection')
+        data['catalogInventory']=inventory
+
     def read_structure_page(self,request,before,args,disk,data):
         image=digest([before,disk])
         if image!=self.structure_state:self.structures.clear();self.structure_state=image
@@ -1261,7 +1270,7 @@ class ResidentSession(object):
             accessor_edit=command=='change' and args.get('objectType') in ('property_get','property_set')
             organizing=command in ('create_folder','move_object');moving=command=='move_object'
             task_update=command=='task_update';task_create=command=='task_create';task_binding=command in ('task_create','task_call_append','task_call_replace');task_write=task_update or task_binding
-            if not organizing and not task_write and command not in ('inspect','list','read','structure','libraries','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
+            if not organizing and not task_write and command not in ('inspect','list','read','structure','libraries','catalog','tasks','change','add_struct_field','set_initializer','create_pou','create_declaration','create_method','create_property','build'):raise Rejection('Tool not adapted to resident mode')
             phase='initial-snapshot'
             before=self.adapter.snapshot()
             phase='snapshot-returned'
@@ -1282,6 +1291,7 @@ class ResidentSession(object):
                     configurationVersionScheme='task-configuration-v1',configurationOnly=True,runtimeObserved=False)
                 if command=='tasks':data.update(inventory)
             if command=='libraries':self.read_libraries(request,before,args,disk,data)
+            if command=='catalog':self.read_catalog(before,disk,data)
             if command=='structure':
                 self.read_structure_page(request,before,args,disk,data)
             if command=='list':

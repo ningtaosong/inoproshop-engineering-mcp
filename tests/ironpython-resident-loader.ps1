@@ -36,6 +36,7 @@ reader_module.__dict__.update(reader)
 sys.modules['library_reference'] = reader_module
 import test_resident_libraries as libraries
 assert libraries.reader.direct_library_inventory is reader['direct_library_inventory']
+assert libraries.reader.read_installed_inventory is reader['read_installed_inventory']
 print('Library reader SHA-256 %s' % reader_hash)
 import test_resident_organization as organization
 import test_resident_task_create as tasks

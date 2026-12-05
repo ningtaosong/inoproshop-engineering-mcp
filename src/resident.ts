@@ -15,7 +15,7 @@ import {isMemberInitializerAction,planResidentInitializer,planMemberInitializerE
 import {PROPERTY_NATIVE,ACCESSOR_NATIVE} from './properties.js';
 import {STRUCT_NATIVE,structFields} from './struct-field.js';
 import {FOLDER_NATIVE} from './organization.js';
-import {verifyResidentLibraries} from './resident-libraries.js';
+import {verifyResidentCatalog,verifyResidentLibraries} from './resident-libraries.js';
 import {verifyOrganizationChange,verifyStructurePage} from './resident-organization.js';
 import {residentTaskInventory,verifyTaskSetters,verifyTaskUpdate} from './resident-tasks.js';
 import {taskConfigurationVersion} from './task-config.js';
@@ -169,6 +169,7 @@ export async function verifyResidentResult(request:any,result:Reply,directory:st
  let final=before.state,finalDeps=deps,finalDisk=before.diskHash;
  if(request.command==='build'){final=await verifyResidentBuild(request,data,directory,before,version);finalDeps=residentDependencies(final);}
  if(request.command==='libraries')await verifyResidentLibraries(request,result,directory,before);
+ if(request.command==='catalog')await verifyResidentCatalog(result,directory,before);
  if(request.command==='structure')await verifyStructurePage(request,result,directory,before);
  if(request.command==='tasks'){
   const inventory=residentTaskInventory(before.state,request.args,await readJson(path.join(directory,'task-order.json')));

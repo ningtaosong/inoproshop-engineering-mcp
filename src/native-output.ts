@@ -42,6 +42,10 @@ export function boundNativeReply(source:Reply):Reply {
     const {status,summary,error}=d.libraryPageError;
     return {...reply(status,summary),operationId:source.operationId,requestId:source.requestId,error};
   }
+  if(source.status==='succeeded'&&d?.sessionMode==='resident'&&d.readOrigin==='native-installed-repository'){
+    const {catalogVersion,identityScheme,entries,repositories,failures,enumerationComplete,total,page,scope,readOrigin}=d;
+    return {...source,data:{catalogVersion,identityScheme,entries,repositories,failures,enumerationComplete,total,page,scope,readOrigin}};
+  }
   if(source.status!=='succeeded'||!d?.version||!d.page||!d.scope||!d.readOrigin)return source;
   const field=Array.isArray(d.parameters)?'parameters':Array.isArray(d.nodes)?'nodes':Array.isArray(d.references)?'references':null;
   if(!field)return source;
