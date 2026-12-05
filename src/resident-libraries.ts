@@ -197,9 +197,9 @@ function directReference(evidence:any,image:any,a:any,row:any){
   return match;
 }
 
-export async function verifyLibraryChange(request:any,before:any,after:any,directory:string,result:any,changed:boolean){
+export async function verifyLibraryChange(request:any,before:any,after:any,directory:string,result:any,changed:boolean,read=readJson){
   const a=request.args;
-  const [plan,pre]=await Promise.all(['library-plan','library-predispatch'].map(n=>readJson(path.join(directory,n+'.json'))));
+  const [plan,pre]=await Promise.all(['library-plan','library-predispatch'].map(n=>read(path.join(directory,n+'.json'))));
   if(a.expectedDiskHash!==before.diskHash||a.expectedResidentVersion!==residentVersion(residentDependencies(before.state),before.diskHash)||
      !equal(pre,plan)||!plan?.catalog||plan.catalog.enumerationComplete!==true||plan.catalog.catalogVersion!==a.expectedCatalogVersion)
     throw Error('Library add predispatch evidence differs');
@@ -212,7 +212,7 @@ export async function verifyLibraryChange(request:any,before:any,after:any,direc
   let inventory=inv;
   let added:typeof inv.references[number];
   if(changed){
-    const post=await readJson(path.join(directory,'library-added.json'));
+    const post=await read(path.join(directory,'library-added.json'));
     added=directReference(post,after,a,row);inventory=post.inventory;
     if(exact||!added||added.rawFields.name!==row.displayName||!equal(inventory.references,[...inv.references,added])||
        !equal(post.managed.slice(0,-1),original.managed)||inv.references.some((r:any)=>r.rawFields.id===added.rawFields.id))
