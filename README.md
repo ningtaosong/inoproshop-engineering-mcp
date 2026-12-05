@@ -4,7 +4,7 @@
 
 **v0.43.5 Windows 限定离线版 · 38 项工具**　[下载 ZIP](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip) · [SHA-256 校验文件](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/download/v0.43.5/InoProShop-MCP-0.43.5-Windows-offline.zip.sha256) · [发布说明](https://github.com/ningtaosong/inoproshop-engineering-mcp/releases/tag/v0.43.5)
 
-main 当前为 0.59.0 候选版，共 38 项工具。常驻模式可在已验 AM610 工程中向已有普通周期任务末尾追加同一 Application 的一个根级 ST PROGRAM，保留原调用顺序、备注与配置。追加后自动保存原路径一次，工程保持打开；可显式编译并独立读回任务与程序。[追加范围与两端验收](docs/resident-task-call-append-0590.md)
+main 当前为 0.60.0 候选版，共 38 项工具。在已验 AM610 工程中，常驻模式可将已有普通周期任务的一条调用原位替换为同一 Application 的另一个根级 ST PROGRAM。替换保留该行备注、相邻调用及任务配置，自动保存原路径一次，并保持工程打开。两端验收均独立读回任务和两个程序，再核对显式编译结果。[原位替换范围与两端验收](docs/resident-task-call-replace-0600.md)
 
 在已打开的 AM610 工程中，可在选定 Application 的任务配置下创建普通周期任务，并绑定同一 Application 已有的根级 ST PROGRAM 作为唯一首调用。周期为 1 至 60000 整数毫秒，优先级和看门狗保留工厂默认值。常驻工程也可查询任务配置，修改已有周期任务的周期或优先级。省略的字段保持原值，实际修改经读回后自动保存原路径一次，工程保持打开。同值请求不会写入或保存。周期与优先级均为配置值，实际运行情况需另行观测。[周期任务创建与两端验收](docs/resident-task-create-0580.md) · [已有周期任务配置](docs/resident-task-config-0570.md)
 
@@ -31,7 +31,7 @@ main 当前为 0.59.0 候选版，共 38 项工具。常驻模式可在已验 AM
 | 查看和编辑变量 | 查声明、源码初值及限定的 ST 静态用法。可编辑普通 BOOL、DINT、TIME 变量及受支持的结构体初始化成员。 |
 | 编写方法和属性 | 在 Application 根普通 ST 功能块下创建直接 PUBLIC 方法（无返回值或 DINT）及 PUBLIC DINT 属性。默认创建只读 Get，显式可读写时创建 Get 和 Set。功能块移入 Application 直接文件夹后，常驻模式仍可按原 GUID 读改既有 Method、Get 和 Set。 |
 | 管理库引用 | 查看已安装库和工程引用，添加指定版本的直接引用，设置或按限定条件清除普通占位符的应用级覆盖。 |
-| 配置任务 | 常驻工程可读回任务配置和有序 PROGRAM 调用，修改已有周期任务的周期或优先级。常驻和批处理均可在已支持的 AM610 配置下新建普通周期任务并绑定首个根级 ST PROGRAM。两种模式都可在已有周期任务末尾追加一个根级 ST PROGRAM。批处理还支持替换指定位置的调用。 |
+| 配置任务 | 常驻工程可读回任务配置和有序 PROGRAM 调用，修改已有周期任务的周期或优先级。常驻和批处理均可在已支持的 AM610 配置下新建普通周期任务并绑定首个根级 ST PROGRAM，也可向已有任务末尾追加调用，或原位替换一条调用并保留备注。替换的新旧程序都须是同一 Application 下可唯一识别的根级 ST PROGRAM。 |
 | 检查设备与 I/O | 只读查看设备描述、工程内可读的设备参数和连接器。已有 I/O 映射查询限于已验 AM610 的 `HIGH_SPEED_IO` 连接器 2。 |
 
 ## 快速开始
