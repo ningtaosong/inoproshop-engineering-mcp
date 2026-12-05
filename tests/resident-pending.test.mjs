@@ -57,6 +57,17 @@ test('an unsaved append cannot exclude a same-session operation that claims anot
  assert.deepEqual(await tree(c.env.dataDir),original);
 });
 
+test('an ended replacement without its original read sequence remains globally blocked',async t=>{
+ const c=await fixture(t),op=c.op;
+ op.tool='task_call_replace';
+ op.fingerprint=digest(canonical({tool:op.tool,args:op.args}));
+ await c.store.saveOp(op);
+ const original=await tree(c.env.dataDir),result=await c.assess();
+ assert.equal(result.globalFrozen,true);
+ assert.match(result.impacts.find(i=>i.operationId===op.operationId).reason,/operation coverage differs/);
+ assert.deepEqual(await tree(c.env.dataDir),original);
+});
+
 test('first read before snapshot: normal exit, unchanged disk and dispatched=false do not invent ownership or reopen',async t=>{
  const c=await fixture(t,{early:true}),before=await tree(c.env.dataDir),a=await c.assess();
  assert.equal(a.globalFrozen,true);assert.match(a.impacts[0].reason,/early read evidence coverage incomplete/);
